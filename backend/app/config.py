@@ -41,10 +41,15 @@ class Settings(BaseSettings):
     redis_password: str = Field(default="change_me", alias="REDIS_PASSWORD")
 
     # CORS
-    cors_origins: list[str] = Field(
-        default=["http://localhost:3000", "http://127.0.0.1:3000"],
+    cors_origins_str: str = Field(
+        default="http://localhost:3000,http://127.0.0.1:3000",
         alias="CORS_ORIGINS",
     )
+
+    @property
+    def cors_origins(self) -> list[str]:
+        """Parse comma-separated CORS origins string into a list."""
+        return [origin.strip() for origin in self.cors_origins_str.split(",") if origin.strip()]
 
     # Server
     host: str = Field(default="0.0.0.0", alias="APP_HOST")

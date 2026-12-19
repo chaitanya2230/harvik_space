@@ -3,6 +3,12 @@ node_modules/
 /.pnp
 .pnp.js
 
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
 # Testing
 coverage/
 
@@ -22,6 +28,9 @@ build/
 
 # Local .env file should not be committed
 .env
+
+# Test credentials should not be committed
+TEST_ACCOUNT_CREDENTIALS.md
 
 # Editor directories and files
 .vscode/

@@ -1,12 +1,18 @@
 """Main FastAPI application entry point."""
 
+import json
 import structlog
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi import WebSocketDisconnect
 
 from app.config import settings
 from app.auth import include_auth_routes
 from app.routes.users import router as users_router
+from app.routes.meetings import router as meetings_router
+from app.routes.conversations import router as conversations_router
+from app.routes.messages import router as messages_router
+from app.websocket import manager, get_ws_current_user
 
 # Structured logging setup
 structlog.configure(
@@ -41,6 +47,41 @@ include_auth_routes(app)
 
 # Include user management routes
 app.include_router(users_router)
+
+# Include meeting routes (Phase 3)
+app.include_router(meetings_router)
+
+# Include conversation routes (Phase 4)
+app.include_router(conversations_router)
+
+# Include message routes (Phase 4)
+app.include_router(messages_router)
+
+
+# WebSocket endpoint for real-time chat (Phase 4)
+@app.websocket("/ws/chat")
+async def websocket_chat(websocket: WebSocket, token: str | None = None):
+    """WebSocket endpoint for real-time chat messages.
+
+    Clients connect with a JWT token as a query parameter:
+    ws://localhost:8000/ws/chat?token=<jwt>
+    """
+    user_id = await get_ws_current_user(websocket, token)
+    await manager.connect(websocket, user_id)
+    try:
+        while True:
+            data = await websocket.receive_text()
+            try:
+                message = json.loads(data)
+                conversation_id = message.get("conversation_id")
+                if conversation_id:
+                    manager.subscribe_to_conversation(conversation_id, user_id)
+                # Echo back acknowledgment
+                await websocket.send_json({"status": "received", "conversation_id": conversation_id})
+            except Exception:
+                await websocket.send_json({"error": "Invalid message format"})
+    except WebSocketDisconnect:
+        manager.disconnect(websocket, user_id)
 
 
 @app.get(

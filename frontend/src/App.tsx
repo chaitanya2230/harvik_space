@@ -1,81 +1,94 @@
 /** Main application component for harvik_space. */
 
-import React, { useEffect, useState } from "react"
+import React, { useEffect } from "react"
 import axios from "axios"
-import { Alert, Outlet, NavLink, useLocation } from "react-router-dom"
-import { useNavigate } from "react-router-dom"
-import { useSelector, useDispatch } from "react-redux"
-import { login, logout } from "redux/authSlice"
+import {
+  BrowserRouter as Router,
+  Routes,
+  Route,
+  Navigate,
+  Outlet,
+  useLocation,
+} from "react-router-dom"
+import { useSelector } from "react-redux"
 
 // UI components
-import Sidebar from "components/Sidebar"
-import Header from "components/Header"
-import LoginPage from "pages/LoginPage"
-import DashboardPage from "pages/DashboardPage"
-import ProfilePage from "pages/ProfilePage"
-import UserManagementPage from "pages/UserManagementPage"
-import SettingsPage from "pages/SettingsPage"
+import Sidebar from "@/components/Sidebar"
+import Header from "@/components/Header"
+
+// Pages
+import LoginPage from "@/pages/LoginPage"
+import DashboardPage from "@/pages/DashboardPage"
+import ProfilePage from "@/pages/ProfilePage"
+import UserManagementPage from "@/pages/UserManagementPage"
+import SettingsPage from "@/pages/SettingsPage"
+import MeetingLobbyPage from "@/pages/MeetingLobbyPage"
+import MeetingRoomPage from "@/pages/MeetingRoomPage"
+import ChatPage from "@/pages/ChatPage"
 
 // Types
-import { RootState, AppDispatch } from "redux/store"
+import { RootState } from "@/redux/store"
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const navigate = useNavigate()
-  const location = useLocation()
   const { isAuthenticated } = useSelector((state: RootState) => state.auth)
-  const { token } = useSelector((state: RootState) => state.auth)
+  const location = useLocation()
 
-  useEffect(() => {
-    if (!isAuthenticated && location.pathname !== "/login") {
-      navigate("/login", { replace: true })
-    }
-  }, [isAuthenticated, location.pathname, navigate])
+  if (!isAuthenticated) {
+    return <Navigate to="/login" replace state={{ from: location }} />
+  }
 
-  return <Outlet />
+  return <>{children}</>
 }
 
 function PublicRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated } = useSelector((state: RootState) => state.auth)
 
-  useEffect(() => {
-    if (isAuthenticated) {
-      navigate("/dashboard", { replace: true })
-    }
-  }, [isAuthenticated, navigate])
+  if (isAuthenticated) {
+    return <Navigate to="/dashboard" replace />
+  }
+
+  return <>{children}</>
 }
 
 function App() {
-  const navigate = useNavigate()
-
-  // Handle auth state from Redux
-  const { isAuthenticated, token } = useSelector((state: RootState) => state.auth)
+  const { token, isAuthenticated } = useSelector((state: RootState) => state.auth)
 
   // Set auth token for API requests
   useEffect(() => {
     if (token) {
       axios.defaults.headers.common["Authorization"] = `Bearer ${token}`
+    } else {
+      delete axios.defaults.headers.common["Authorization"]
     }
   }, [token])
 
   return (
-    <div className="min-h-screen bg-gray-100">
-      <Header />
-      <Sidebar />
+    <Router>
+      <div className="min-h-screen bg-gray-100">
+        <Header />
 
-      <div className="p-4 md:p-8">
-        <PublicRoute>
-          <Outlet />
-        </PublicRoute>
+        <div className="flex">
+          <Sidebar />
+          <main className="flex-1 p-4 md:p-8">
+            <Routes>
+              {/* Public routes */}
+              <Route path="/login" element={<PublicRoute><LoginPage /></PublicRoute>} />
 
-        {isAuthenticated && (
-          <Outlet />
-        )}
-
-        {!isAuthenticated && (
-          <Outlet />
-        )}
+              {/* Protected routes */}
+              <Route path="/" element={<ProtectedRoute><Outlet /></ProtectedRoute>}>
+                <Route index element={<DashboardPage />} />
+                <Route path="profile" element={<ProfilePage />} />
+                <Route path="settings" element={<SettingsPage />} />
+                <Route path="user-management" element={<UserManagementPage />} />
+                <Route path="meetings" element={<MeetingLobbyPage />} />
+                <Route path="meetings/:meetingId" element={<MeetingRoomPage />} />
+                <Route path="chat" element={<ChatPage />} />
+              </Route>
+            </Routes>
+          </main>
+        </div>
       </div>
-    }
+    </Router>
   )
 }
 
