@@ -3,6 +3,12 @@ node_modules/
 /.pnp
 .pnp.js
 
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
 # Testing
 coverage/
 
