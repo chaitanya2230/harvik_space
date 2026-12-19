@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+/.pnp
+.pnp.js
+
+# Testing
+coverage/
+
+# Production builds
+dist/
+build/
+
+# Runtime slack
+.env.local
+.env.*.local
+
+# Vercel
+.vercel
+
+# Docker
+.dockerinit
+
+# Local .env file should not be committed
+.env
+
+# Editor directories and files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# GitHub Actions
+.github/workflows/*
+!**/.github/workflows/*.yml
+!**/.github/workflows/*.yaml
