@@ -1,0 +1,59 @@
+# Production Docker Compose override for strict ₹0 self-hosted Linux deployment.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# Optional TURN relay profile (for restrictive corporate NATs):
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile turn up -d --build
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      - HARVIK_DOMAIN=${HARVIK_DOMAIN:?HARVIK_DOMAIN must be set for production TLS}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      frontend:
+        condition: service_started
+      backend:
+        condition: service_healthy
+    networks:
+      - harvik_space_net
+    restart: unless-stopped
+
+  frontend:
+    ports: !reset []
+
+  backend:
+    ports: !reset []
+    environment:
+      - ENVIRONMENT=production
+      - DEBUG=false
+      - SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set in production .env}
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:?LIVEKIT_API_KEY must be set in production .env}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET must be set in production .env}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in production .env}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD must be set in production .env}
+
+  postgres:
+    ports: !reset []
+
+  redis:
+    ports: !reset []
+
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    profiles: ["turn"]
+    network_mode: host
+    volumes:
+      - ./deploy/coturn.conf.example:/etc/coturn/turnserver.conf:ro
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

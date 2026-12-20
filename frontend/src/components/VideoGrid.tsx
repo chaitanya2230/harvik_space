@@ -1,97 +1,230 @@
-/** Video grid component - gallery layout for meeting participants. */
+/** Video grid component - LiveKit adaptive gallery & active speaker layouts with pagination (supports 50-100+ participants). */
 
 import React, { useEffect, useRef, useState } from "react"
+import { Participant, Track, TrackPublication } from "livekit-client"
+
+export interface VideoTileData {
+  participant: Participant
+  isLocal: boolean
+  isSpeaking: boolean
+  videoPublication?: TrackPublication
+  screenPublication?: TrackPublication
+  audioMuted: boolean
+}
 
 interface VideoGridProps {
-  localTracks: MediaStreamTrack[]
-  roomName: string
-  participantName: string
+  tiles: VideoTileData[]
+  layoutMode: "gallery" | "speaker"
+  pageSize?: number
 }
 
-interface ParticipantVideo {
-  identity: string
-  name: string
-  track: MediaStreamTrack | null
-  isLocal: boolean
-}
+function AttachedVideo({
+  publication,
+  muted,
+  contain = false,
+}: {
+  publication?: TrackPublication
+  muted: boolean
+  contain?: boolean
+}) {
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const track = publication?.track
 
-function VideoGrid({ localTracks, roomName, participantName }: VideoGridProps) {
-  const [participants, setParticipants] = useState<ParticipantVideo[]>([
-    {
-      identity: "local",
-      name: participantName,
-      track: localTracks.find((t) => t.kind === "video") || null,
-      isLocal: true,
-    },
-  ])
-
-  const containerRef = useRef<HTMLDivElement>(null)
-
-  // In a production implementation, this would connect to LiveKit
-  // and receive remote participant tracks via the LiveKit React SDK.
-  // For now, we render the local video track and placeholder tiles.
   useEffect(() => {
-    // Attach local video track to a video element if available
-    const localTrack = participants.find((p) => p.isLocal)?.track
-    if (localTrack && containerRef.current) {
-      // Track attachment would be handled by LiveKit SDK in production
+    const el = videoRef.current
+    if (!el || !track || publication?.isMuted) return
+    track.attach(el)
+    return () => {
+      track.detach(el)
     }
-  }, [localTracks])
+  }, [track, publication?.isMuted])
 
-  const tileCount = Math.max(participants.length, 4)
-  const isLargeGrid = tileCount > 4
-  const tileSize = isLargeGrid ? "w-1/2 h-1/2 md:w-1/3 md:h-1/3" : "w-full h-full"
+  if (!track || publication?.isMuted) {
+    return null
+  }
 
   return (
-    <div className="relative w-full h-full bg-gray-900 overflow-hidden">
-      {/* Main video area - local participant or pinned speaker */}
-      <div className={`absolute inset-0 ${tileSize} flex items-center justify-center`}>
-        <div className="relative w-full h-full bg-gray-800">
-          {participants[0]?.track ? (
-            <video
-              autoPlay
-              playsInline
-              muted
-              className="w-full h-full object-cover"
-            />
-          ) : (
-            <div className="w-full h-full flex items-center justify-center">
-              <div className="w-24 h-24 bg-gray-700 rounded-full flex items-center justify-center text-white text-2xl font-bold">
-                {participants[0]?.name.charAt(0) || "U"}
-              </div>
-              <span className="mt-2 text-gray-400 text-sm">{participants[0]?.name}</span>
-            </div>
-          )}
-          <div className="absolute bottom-4 left-4 text-white text-sm font-medium">
-            {participants[0]?.name}
+    <video
+      ref={videoRef}
+      autoPlay
+      playsInline
+      muted={muted}
+      className={`w-full h-full ${contain ? "object-contain bg-black" : "object-cover"}`}
+    />
+  )
+}
+
+function AttachedAudio({ publication }: { publication?: TrackPublication }) {
+  const audioRef = useRef<HTMLAudioElement>(null)
+  const track = publication?.track
+
+  useEffect(() => {
+    const el = audioRef.current
+    if (!el || !track) return
+    track.attach(el)
+    return () => {
+      track.detach(el)
+    }
+  }, [track])
+
+  if (!track) return null
+  return <audio ref={audioRef} autoPlay />
+}
+
+function ParticipantTile({
+  tile,
+  compact = false,
+}: {
+  tile: VideoTileData
+  compact?: boolean
+}) {
+  const displayName = tile.participant.name || tile.participant.identity || "Participant"
+  const hasVideo = Boolean(tile.videoPublication?.track && !tile.videoPublication?.isMuted)
+
+  return (
+    <div
+      className={`relative rounded-xl overflow-hidden bg-gray-800 border-2 transition-colors flex items-center justify-center ${
+        tile.isSpeaking ? "border-green-400" : "border-gray-700"
+      } ${compact ? "min-h-[140px]" : "min-h-[200px]"}`}
+    >
+      {hasVideo ? (
+        <AttachedVideo publication={tile.videoPublication} muted={tile.isLocal} />
+      ) : (
+        <div className="flex flex-col items-center justify-center p-4">
+          <div className="w-14 h-14 rounded-full bg-primary/80 flex items-center justify-center text-white text-xl font-bold">
+            {displayName.charAt(0).toUpperCase()}
           </div>
+          <span className="mt-2 text-xs text-gray-300 truncate max-w-[160px]">{displayName}</span>
         </div>
+      )}
+
+      <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-2 pointer-events-none">
+        <span className="px-2 py-0.5 rounded bg-black/65 text-white text-xs truncate">
+          {displayName} {tile.isLocal ? "(You)" : ""}
+        </span>
+        <span
+          className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+            tile.audioMuted ? "bg-red-600/85 text-white" : "bg-black/60 text-green-300"
+          }`}
+        >
+          {tile.audioMuted ? "Muted" : "Live"}
+        </span>
+      </div>
+    </div>
+  )
+}
+
+function VideoGrid({ tiles, layoutMode, pageSize = 9 }: VideoGridProps) {
+  const [page, setPage] = useState(0)
+
+  const screenTile = tiles.find(
+    (t) => t.screenPublication?.track && !t.screenPublication?.isMuted
+  )
+
+  const totalPages = Math.max(1, Math.ceil(tiles.length / pageSize))
+  const safePage = Math.min(page, totalPages - 1)
+  const pagedTiles = tiles.slice(safePage * pageSize, (safePage + 1) * pageSize)
+
+  useEffect(() => {
+    if (page >= totalPages) {
+      setPage(Math.max(0, totalPages - 1))
+    }
+  }, [page, totalPages])
+
+  // Render remote audio elements for all remote participants so audio plays regardless of video page
+  const remoteAudioPubs = tiles
+    .filter((t) => !t.isLocal)
+    .map((t) => ({
+      key: t.participant.identity,
+      pub: t.participant.getTrackPublication(Track.Source.Microphone),
+    }))
+
+  const activeSpeakerTile =
+    tiles.find((t) => t.isSpeaking && !t.isLocal) ||
+    tiles.find((t) => t.isSpeaking) ||
+    tiles[0]
+
+  const gridColsClass =
+    pagedTiles.length <= 1
+      ? "grid-cols-1"
+      : pagedTiles.length === 2
+      ? "grid-cols-1 md:grid-cols-2"
+      : pagedTiles.length <= 4
+      ? "grid-cols-1 sm:grid-cols-2"
+      : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
+
+  return (
+    <div className="relative w-full h-full flex flex-col bg-gray-900 p-3 gap-3 overflow-hidden">
+      {/* Hidden remote audio tags */}
+      <div className="hidden" aria-hidden="true">
+        {remoteAudioPubs.map((item) => (
+          <AttachedAudio key={item.key} publication={item.pub} />
+        ))}
       </div>
 
-      {/* Additional participant tiles (gallery view) */}
-      {tileCount > 1 && (
-        <div className="absolute inset-0 flex flex-wrap gap-2 p-2 pointer-events-none">
-          {[...Array(tileCount - 1)].map((_, i) => (
-            <div
-              key={i}
-              className={`relative w-24 h-24 md:w-32 md:h-32 bg-gray-800 rounded-lg overflow-hidden flex items-center justify-center pointer-events-auto`}
-            >
-              <div className="w-12 h-12 bg-gray-600 rounded-full flex items-center justify-center text-white text-sm font-bold">
-                P{i + 1}
-              </div>
-              <span className="absolute bottom-1 left-0 right-0 text-center text-xs text-gray-400">
-                Participant {i + 1}
-              </span>
+      {screenTile ? (
+        <div className="flex-1 flex flex-col lg:flex-row gap-3 min-h-0">
+          <div className="flex-1 bg-black rounded-xl border border-gray-700 overflow-hidden relative min-h-[240px]">
+            <AttachedVideo publication={screenTile.screenPublication} muted={screenTile.isLocal} contain />
+            <div className="absolute top-3 left-3 px-2.5 py-1 rounded bg-black/70 text-white text-xs">
+              Screen share · {screenTile.participant.name || screenTile.participant.identity}
             </div>
+          </div>
+          <div className="lg:w-64 flex lg:flex-col gap-2 overflow-auto">
+            {pagedTiles.slice(0, 4).map((tile) => (
+              <ParticipantTile key={tile.participant.identity} tile={tile} compact />
+            ))}
+          </div>
+        </div>
+      ) : layoutMode === "speaker" && activeSpeakerTile ? (
+        <div className="flex-1 flex flex-col lg:flex-row gap-3 min-h-0">
+          <div className="flex-1 min-h-0 flex">
+            <div className="w-full h-full">
+              <ParticipantTile tile={activeSpeakerTile} />
+            </div>
+          </div>
+          {tiles.length > 1 && (
+            <div className="lg:w-64 grid grid-cols-2 lg:grid-cols-1 gap-2 overflow-y-auto">
+              {pagedTiles
+                .filter((t) => t.participant.identity !== activeSpeakerTile.participant.identity)
+                .slice(0, 5)
+                .map((tile) => (
+                  <ParticipantTile key={tile.participant.identity} tile={tile} compact />
+                ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className={`flex-1 grid ${gridColsClass} gap-3 auto-rows-fr min-h-0 overflow-y-auto`}>
+          {pagedTiles.map((tile) => (
+            <ParticipantTile key={tile.participant.identity} tile={tile} />
           ))}
         </div>
       )}
 
-      {/* Connection status indicator */}
-      <div className="absolute top-4 right-4 flex items-center gap-2 px-3 py-1.5 bg-green-900/50 border border-green-500/30 rounded-full text-green-400 text-xs">
-        <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></span>
-        Connected to {roomName}
-      </div>
+      {totalPages > 1 && (
+        <div className="flex items-center justify-center gap-3 pt-1 text-xs text-gray-300">
+          <button
+            type="button"
+            disabled={safePage === 0}
+            onClick={() => setPage((p) => Math.max(0, p - 1))}
+            className="px-3 py-1 rounded bg-gray-800 border border-gray-700 disabled:opacity-40 hover:bg-gray-700"
+          >
+            Previous
+          </button>
+          <span>
+            Page {safePage + 1} of {totalPages} ({tiles.length} participants)
+          </span>
+          <button
+            type="button"
+            disabled={safePage >= totalPages - 1}
+            onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+            className="px-3 py-1 rounded bg-gray-800 border border-gray-700 disabled:opacity-40 hover:bg-gray-700"
+          >
+            Next
+          </button>
+        </div>
+      )}
     </div>
   )
 }

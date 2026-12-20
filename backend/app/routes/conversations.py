@@ -1,15 +1,16 @@
 """Conversation routes for team chat (Phase 4)."""
 
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException, status
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_active_user, get_db
-from app.database import Conversation, ConversationParticipant, User
+from app.database import User
 from app.schemas import (
     ConversationCreate,
-    ConversationResponse,
     ConversationParticipantResponse,
+    ConversationResponse,
 )
 from app.services import conversation_service
 
@@ -22,25 +23,25 @@ def create_conversation(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    """Create a new direct or group conversation."""
+    """Create a new direct or group conversation (or return existing direct conversation)."""
     conversation = conversation_service.create_conversation(
         db, conversation_data, current_user.id
     )
-    return conversation
+    return conversation_service.enrich_conversations(db, [conversation], current_user.id)[0]
 
 
 @router.get("", response_model=List[ConversationResponse])
 def list_conversations(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
-    skip: int = 0,
-    limit: int = 100,
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
 ):
-    """List conversations the current user is a participant of."""
+    """List conversations the current user participates in."""
     conversations = conversation_service.list_conversations(
         db, current_user.id, skip=skip, limit=limit
     )
-    return conversations
+    return conversation_service.enrich_conversations(db, conversations, current_user.id)
 
 
 @router.get("/{conversation_id}", response_model=ConversationResponse)
@@ -49,7 +50,7 @@ def get_conversation(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    """Get a conversation by ID. Only members can view."""
+    """Get a conversation by ID (members only)."""
     conversation = conversation_service.get_conversation(db, conversation_id)
     if not conversation:
         raise HTTPException(
@@ -61,7 +62,7 @@ def get_conversation(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Not a member of this conversation",
         )
-    return conversation
+    return conversation_service.enrich_conversations(db, [conversation], current_user.id)[0]
 
 
 @router.get("/{conversation_id}/participants", response_model=List[ConversationParticipantResponse])
@@ -70,7 +71,7 @@ def list_conversation_participants(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
 ):
-    """List participants of a conversation. Only members can view."""
+    """List participants of a conversation (members only)."""
     conversation = conversation_service.get_conversation(db, conversation_id)
     if not conversation:
         raise HTTPException(
@@ -82,4 +83,4 @@ def list_conversation_participants(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Not a member of this conversation",
         )
-    return conversation_service.get_conversation_participants(db, conversation_id)
+    return conversation_service.get_conversation_participants_enriched(db, conversation_id)

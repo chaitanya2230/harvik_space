@@ -1,11 +1,11 @@
 """Message service layer - business logic for chat messages."""
 
-from typing import Optional
+from datetime import datetime, timezone
 
-from sqlalchemy.orm import Session
 from fastapi import HTTPException, status
+from sqlalchemy.orm import Session
 
-from app.database import Message, Conversation, ConversationParticipant, User
+from app.database import Conversation, ConversationParticipant, Message, User
 from app.schemas import MessageCreate
 
 
@@ -16,7 +16,6 @@ def create_message(
     message_data: MessageCreate,
 ) -> Message:
     """Create a new message in a conversation."""
-    # Verify conversation exists
     conversation = db.query(Conversation).filter(Conversation.id == conversation_id).first()
     if not conversation:
         raise HTTPException(
@@ -24,7 +23,6 @@ def create_message(
             detail="Conversation not found",
         )
 
-    # Verify sender is a member of the conversation
     is_member = (
         db.query(ConversationParticipant)
         .filter(
@@ -48,7 +46,6 @@ def create_message(
     db.add(message)
     db.flush()
 
-    # Increment unread count for all other participants
     participants = (
         db.query(ConversationParticipant)
         .filter(
@@ -76,15 +73,48 @@ def list_messages(
     skip: int = 0,
     limit: int = 50,
 ) -> list[Message]:
-    """List messages in a conversation, ordered by creation time (newest first)."""
+    """List messages in a conversation ordered newest first."""
     return (
         db.query(Message)
         .filter(Message.conversation_id == conversation_id)
-        .order_by(Message.created_at.desc())
+        .order_by(Message.created_at.desc(), Message.id.desc())
         .offset(skip)
         .limit(limit)
         .all()
     )
+
+
+def list_messages_enriched(
+    db: Session,
+    conversation_id: int,
+    skip: int = 0,
+    limit: int = 50,
+) -> list[dict]:
+    """List messages joined with sender_name without N+1 queries."""
+    rows = (
+        db.query(Message, User.full_name)
+        .join(User, Message.sender_id == User.id)
+        .filter(Message.conversation_id == conversation_id)
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+    return [
+        {
+            "id": m.id,
+            "conversation_id": m.conversation_id,
+            "sender_id": m.sender_id,
+            "sender_name": full_name,
+            "content": "" if m.is_deleted else m.content,
+            "message_type": m.message_type,
+            "edited_at": m.edited_at,
+            "is_deleted": m.is_deleted,
+            "created_at": m.created_at,
+            "updated_at": m.updated_at,
+        }
+        for m, full_name in rows
+    ]
 
 
 def edit_message(
@@ -93,7 +123,7 @@ def edit_message(
     sender_id: int,
     new_content: str,
 ) -> Message | None:
-    """Edit a message. Only the sender can edit their own message."""
+    """Edit a message (sender only)."""
     message = get_message(db, message_id)
     if not message:
         return None
@@ -108,7 +138,6 @@ def edit_message(
             detail="Cannot edit a deleted message",
         )
     message.content = new_content
-    from datetime import datetime, timezone
     message.edited_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(message)
@@ -120,7 +149,7 @@ def delete_message(
     message_id: int,
     sender_id: int,
 ) -> Message | None:
-    """Soft-delete a message. Only the sender can delete their own message."""
+    """Soft-delete a message (sender only)."""
     message = get_message(db, message_id)
     if not message:
         return None
@@ -151,6 +180,5 @@ def mark_as_read(
     )
     if participant:
         participant.unread_count = 0
-        from datetime import datetime, timezone
         participant.last_read_at = datetime.now(timezone.utc)
         db.commit()

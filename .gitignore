@@ -28,9 +28,17 @@ build/
 
 # Local .env file should not be committed
 .env
+.env.test
+.env.*.test
 
-# Test credentials should not be committed
+# Test credentials and local storage should not be committed
 TEST_ACCOUNT_CREDENTIALS.md
+backend/storage/
+backend/test_storage/
+backups/
+deploy/coturn.conf
+test-results/
+playwright-report/
 
 # Editor directories and files
 .vscode/

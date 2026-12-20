@@ -1,41 +1,45 @@
-"""Authentication utilities for harvik_space."""
+"""Authentication utilities and routes for harvik_space."""
 
 import time
-from jose import JWTError, jwt
-from fastapi import Depends, FastAPI, HTTPException, Request, status, Form
-from fastapi.security import OAuth2PasswordBearer
+import uuid
 from typing import Optional
 
-from app.database import SessionLocal, User
-from app.config import settings
-from app.schemas import UserUpdate, UserPasswordChange, UserResponse
-from app.services.user_service import (
-    get_user_by_id, update_user_profile, change_user_password,
-    verify_password
-)
-
-
-# Argon2 password hasher
+import jwt
 from argon2 import PasswordHasher
+from fastapi import Depends, FastAPI, Form, Header, HTTPException, Request, status
+from fastapi.security import OAuth2PasswordBearer
+from jwt.exceptions import PyJWTError
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.database import User, get_db
+from app.redis_client import (
+    check_rate_limit,
+    is_token_revoked,
+    revoke_token_jti,
+    revoke_user_tokens,
+)
+from app.schemas import UserPasswordChange, UserResponse, UserUpdate
+from app.services import user_service
+from app.services.audit_service import create_audit_log
+
 password_hasher = PasswordHasher()
-
-
-# OAuth2 password bearer token transport
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
 
 
-# --- Security Utilities ---
-
 def create_access_token(data: dict, expires_delta: Optional[int] = None) -> str:
-    """Create a JWT access token."""
+    """Create a JWT access token with jti and iat claims for revocation support."""
     to_encode = data.copy()
-    if expires_delta:
-        expire = time.time() + expires_delta
-    else:
-        expire = time.time() + settings.access_token_expire_minutes * 60
-    to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(to_encode, settings.secret_key, algorithm=settings.algorithm)
-    return encoded_jwt
+    now = time.time()
+    expire = now + (expires_delta if expires_delta is not None else settings.access_token_expire_minutes * 60)
+    to_encode.update(
+        {
+            "exp": expire,
+            "iat": now,
+            "jti": uuid.uuid4().hex,
+        }
+    )
+    return jwt.encode(to_encode, settings.secret_key, algorithm=settings.algorithm)
 
 
 def verify_token(token: str) -> Optional[dict]:
@@ -43,7 +47,7 @@ def verify_token(token: str) -> Optional[dict]:
     try:
         payload = jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
         return payload
-    except JWTError:
+    except PyJWTError:
         return None
 
 
@@ -55,18 +59,10 @@ def authenticate_user_password(password: str, hashed_password: str) -> bool:
         return False
 
 
-def get_db():
-    """Get database session."""
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-def authenticate_user_credentials(db, email: str, password: str) -> Optional[User]:
+def authenticate_user_credentials(db: Session, email: str, password: str) -> Optional[User]:
     """Authenticate a user by email and password."""
-    user = db.query(User).filter(User.email == email).first()
+    normalized = email.strip().lower()
+    user = db.query(User).filter(User.email == normalized).first()
     if not user:
         return None
     if not user.verify_password(password):
@@ -77,27 +73,32 @@ def authenticate_user_credentials(db, email: str, password: str) -> Optional[Use
 
 
 def get_current_user(
-    token: str = Depends(oauth2_scheme), db=Depends(get_db)
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
 ) -> User:
     """Get the current authenticated user from JWT token."""
     credentials_exception = HTTPException(
-        status_code=401,
+        status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
     try:
-        payload = jwt.decode(
-            token, settings.secret_key, algorithms=[settings.algorithm]
-        )
-        user_id: str = payload.get("sub")
-        if user_id is None:
+        payload = jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
+        raw_sub = payload.get("sub")
+        if raw_sub is None:
             raise credentials_exception
-    except JWTError:
+        user_id = int(raw_sub)
+    except (PyJWTError, ValueError, TypeError):
         raise credentials_exception
 
-    user = db.query(User).filter(User.id == int(user_id)).first()
+    if is_token_revoked(payload.get("jti"), user_id, payload.get("iat")):
+        raise credentials_exception
+
+    user = db.query(User).filter(User.id == user_id).first()
     if user is None:
         raise credentials_exception
+    db.expunge(user)
+    db.rollback()
     return user
 
 
@@ -106,7 +107,7 @@ def get_current_active_user(
 ) -> User:
     """Get the current active authenticated user."""
     if not current_user.is_active:
-        raise HTTPException(status_code=403, detail="Inactive user")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Inactive user")
     return current_user
 
 
@@ -115,43 +116,91 @@ def get_current_admin_user(
 ) -> User:
     """Get the current authenticated admin user."""
     if current_user.role != "ADMIN":
-        raise HTTPException(status_code=403, detail="Admin access required")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required")
     return current_user
 
 
-# --- Auth Routes ---
+def include_auth_routes(app: FastAPI) -> None:
+    """Include authentication and self-profile routes in the FastAPI app."""
 
-def include_auth_routes(app: FastAPI):
-    """Include authentication routes in the FastAPI app."""
-    
     @app.post("/token", response_model=dict)
     async def login(
+        request: Request,
         username: str = Form(...),
         password: str = Form(...),
+        db: Session = Depends(get_db),
     ):
-        """Login endpoint - returns JWT access token."""
-        db = SessionLocal()
-        try:
-            user = authenticate_user_credentials(db, username, password)
-            if not user:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Incorrect email or password",
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
-            access_token_expires = settings.access_token_expire_minutes * 60
-            access_token = create_access_token(
-                data={"sub": str(user.id)}, expires_delta=access_token_expires
+        """Login endpoint - verifies credentials and returns a JWT access token."""
+        client_ip = request.client.host if request.client else "unknown"
+        account_key = f"{client_ip}:{username.strip().lower()}"
+
+        if not check_rate_limit(
+            "login", account_key, settings.rate_limit_login_max, settings.rate_limit_login_window
+        ) or not check_rate_limit(
+            "login_ip", client_ip, settings.rate_limit_login_ip_max, settings.rate_limit_login_window
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many login attempts. Please try again later.",
             )
-            return {"access_token": access_token, "token_type": "bearer"}
-        finally:
-            db.close()
+
+        user = authenticate_user_credentials(db, username, password)
+        if not user:
+            create_audit_log(
+                db,
+                actor_id=None,
+                action="login_failed",
+                target_type="user",
+                details=f"Failed login attempt for email: {username.strip().lower()}",
+                ip_address=client_ip,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Incorrect email or password",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+        access_token_expires = settings.access_token_expire_minutes * 60
+        access_token = create_access_token(
+            data={"sub": str(user.id)}, expires_delta=access_token_expires
+        )
+        create_audit_log(
+            db,
+            actor_id=user.id,
+            action="login",
+            target_type="user",
+            target_id=user.id,
+            details=f"User {user.email} logged in",
+            ip_address=client_ip,
+        )
+        return {"access_token": access_token, "token_type": "bearer"}
 
     @app.post("/logout")
-    async def logout():
-        """Logout endpoint - invalidates the current session."""
-        # JWT tokens are stateless; logout is handled client-side
-        # by removing the token from storage
+    async def logout(
+        request: Request,
+        authorization: Optional[str] = Header(default=None),
+        db: Session = Depends(get_db),
+    ):
+        """Logout endpoint - revokes current token in Redis if provided."""
+        client_ip = request.client.host if request.client else "unknown"
+        if authorization and authorization.lower().startswith("bearer "):
+            token = authorization.split(" ", 1)[1].strip()
+            payload = verify_token(token)
+            if payload and payload.get("jti") and payload.get("exp"):
+                revoke_token_jti(payload["jti"], float(payload["exp"]))
+                try:
+                    sub_val = payload.get("sub")
+                    actor_id = int(sub_val) if isinstance(sub_val, (str, int)) else None
+                except (ValueError, TypeError):
+                    actor_id = None
+                create_audit_log(
+                    db,
+                    actor_id=actor_id,
+                    action="logout",
+                    target_type="user",
+                    target_id=actor_id,
+                    ip_address=client_ip,
+                )
         return {"message": "Successfully logged out"}
 
     @app.get("/api/user/profile", response_model=UserResponse)
@@ -162,20 +211,31 @@ def include_auth_routes(app: FastAPI):
         return current_user
 
     @app.put("/api/user/profile", response_model=UserResponse)
-    async def update_user_profile(
+    async def update_own_profile(
         user_data: UserUpdate,
         current_user: User = Depends(get_current_active_user),
-        db=Depends(get_db),
+        db: Session = Depends(get_db),
     ):
         """Update the current user's profile."""
-        return update_user_profile(db, current_user, user_data)
+        return user_service.update_user_profile(db, current_user, user_data)
 
     @app.put("/api/user/change-password")
     async def change_password(
+        request: Request,
         password_data: UserPasswordChange,
         current_user: User = Depends(get_current_active_user),
-        db=Depends(get_db),
+        db: Session = Depends(get_db),
     ):
-        """Change the current user's password."""
-        change_user_password(db, current_user, password_data)
+        """Change the current user's password and revoke older tokens."""
+        user_service.change_user_password(db, current_user, password_data)
+        revoke_user_tokens(current_user.id)
+        client_ip = request.client.host if request.client else "unknown"
+        create_audit_log(
+            db,
+            actor_id=current_user.id,
+            action="change_password",
+            target_type="user",
+            target_id=current_user.id,
+            ip_address=client_ip,
+        )
         return {"message": "Password changed successfully"}

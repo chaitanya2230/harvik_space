@@ -1,35 +1,79 @@
 """Main FastAPI application entry point."""
 
+import asyncio
 import json
+from contextlib import asynccontextmanager
+
+import anyio
 import structlog
-from fastapi import FastAPI, HTTPException, Request, WebSocket
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi import WebSocketDisconnect
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
 
-from app.config import settings
 from app.auth import include_auth_routes
-from app.routes.users import router as users_router
-from app.routes.meetings import router as meetings_router
+from app.config import settings
+from app.database import SessionLocal, engine
+from app.redis_client import get_redis_client
+from app.routes.audit import router as audit_router
 from app.routes.conversations import router as conversations_router
+from app.routes.files import router as files_router
+from app.routes.invitations import router as invitations_router
+from app.routes.meetings import router as meetings_router
 from app.routes.messages import router as messages_router
-from app.websocket import manager, get_ws_current_user
+from app.routes.notifications import router as notifications_router
+from app.routes.users import router as users_router
+from app.services import conversation_service
+from app.websocket import get_ws_current_user, manager, redis_pubsub_listener
 
-# Structured logging setup
 structlog.configure(
     processors=[
-        structlog.processors.JSONRenderer()
+        structlog.processors.JSONRenderer(),
     ]
 )
 
 logger = structlog.get_logger()
 
-# Create FastAPI app
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Validate runtime secrets, warm up shared clients, and manage Redis Pub/Sub."""
+    anyio.to_thread.current_default_thread_limiter().total_tokens = 120
+    settings.validate_production_secrets()
+    if not settings.debug and settings.secret_key in (
+        "change-me-secret-key",
+        "dev-only-secret-key-change-me-32-chars-min",
+    ):
+        logger.warning("Insecure default SECRET_KEY detected while DEBUG=false")
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except Exception as exc:
+        logger.warning("Database warmup check failed", error=str(exc))
+    try:
+        get_redis_client(verify_ping=True)
+    except Exception as exc:
+        logger.warning("Redis warmup check failed", error=str(exc))
+    pubsub_task = asyncio.create_task(redis_pubsub_listener())
+    try:
+        yield
+    finally:
+        pubsub_task.cancel()
+        try:
+            await pubsub_task
+        except asyncio.CancelledError:
+            pass
+
+
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
     debug=settings.debug,
+    docs_url="/docs" if settings.debug else None,
+    redoc_url="/redoc" if settings.debug else None,
+    openapi_url="/openapi.json" if settings.debug else None,
+    lifespan=lifespan,
 )
-
 
 # CORS middleware - configured via environment variables
 app.add_middleware(
@@ -37,35 +81,49 @@ app.add_middleware(
     allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
-    allow_headers=["*"],
-    expose_headers=["*"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "X-Requested-With"],
+    expose_headers=["Content-Disposition"],
 )
 
 
-# Include authentication routes
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    """Attach defensive HTTP security headers to all responses."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault(
+        "Permissions-Policy",
+        "camera=(self), microphone=(self), display-capture=(self)",
+    )
+    if not request.url.path.startswith(("/docs", "/redoc", "/openapi.json")):
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'none'; frame-ancestors 'none'",
+        )
+    if request.url.path in ("/token", "/logout", "/api/meetings/token") or request.url.path.startswith(
+        "/api/user"
+    ):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
+# Include routers
 include_auth_routes(app)
-
-# Include user management routes
 app.include_router(users_router)
-
-# Include meeting routes (Phase 3)
 app.include_router(meetings_router)
-
-# Include conversation routes (Phase 4)
 app.include_router(conversations_router)
-
-# Include message routes (Phase 4)
 app.include_router(messages_router)
+app.include_router(invitations_router)
+app.include_router(notifications_router)
+app.include_router(files_router)
+app.include_router(audit_router)
 
 
-# WebSocket endpoint for real-time chat (Phase 4)
 @app.websocket("/ws/chat")
 async def websocket_chat(websocket: WebSocket, token: str | None = None):
-    """WebSocket endpoint for real-time chat messages.
-
-    Clients connect with a JWT token as a query parameter:
-    ws://localhost:8000/ws/chat?token=<jwt>
-    """
+    """WebSocket endpoint for real-time chat messages and notifications."""
     user_id = await get_ws_current_user(websocket, token)
     await manager.connect(websocket, user_id)
     try:
@@ -73,13 +131,45 @@ async def websocket_chat(websocket: WebSocket, token: str | None = None):
             data = await websocket.receive_text()
             try:
                 message = json.loads(data)
-                conversation_id = message.get("conversation_id")
-                if conversation_id:
-                    manager.subscribe_to_conversation(conversation_id, user_id)
-                # Echo back acknowledgment
-                await websocket.send_json({"status": "received", "conversation_id": conversation_id})
             except Exception:
-                await websocket.send_json({"error": "Invalid message format"})
+                await websocket.send_json({"error": "Invalid JSON message format"})
+                continue
+
+            if not isinstance(message, dict):
+                await websocket.send_json({"error": "Invalid message payload"})
+                continue
+
+            msg_type = message.get("type", "subscribe")
+            if msg_type == "ping":
+                await websocket.send_json({"type": "pong"})
+                continue
+
+            conversation_id = message.get("conversation_id")
+            if conversation_id is not None:
+                try:
+                    conv_id_int = int(conversation_id)
+                except (ValueError, TypeError):
+                    await websocket.send_json({"error": "Invalid conversation_id"})
+                    continue
+
+                db = SessionLocal()
+                try:
+                    is_member = conversation_service.is_conversation_member(
+                        db, conv_id_int, user_id
+                    )
+                finally:
+                    db.close()
+
+                if not is_member:
+                    await websocket.send_json(
+                        {"error": "Not authorized for this conversation", "conversation_id": conv_id_int}
+                    )
+                    continue
+
+                manager.subscribe_to_conversation(conv_id_int, user_id)
+                await websocket.send_json({"status": "subscribed", "conversation_id": conv_id_int})
+            else:
+                await websocket.send_json({"status": "received"})
     except WebSocketDisconnect:
         manager.disconnect(websocket, user_id)
 
@@ -102,19 +192,12 @@ async def health_check() -> dict[str, str]:
     tags=["health"],
 )
 async def database_health_check() -> dict[str, str]:
-    """Check database connectivity.
-
-    Returns:
-        dict with status information.
-    """
-    from sqlalchemy import inspect, text
-    from app.database import engine
-
+    """Check database connectivity."""
     try:
         with engine.connect() as connection:
             connection.execute(text("SELECT 1"))
         return {"status": "healthy", "database": "postgresql"}
-    except Exception as e:
+    except Exception:
         logger.error("Database health check failed")
         raise HTTPException(status_code=503, detail="Database unavailable")
 
@@ -126,28 +209,14 @@ async def database_health_check() -> dict[str, str]:
     tags=["health"],
 )
 async def redis_health_check() -> dict[str, str]:
-    """Check Redis connectivity.
-
-    Returns:
-        dict with status information.
-    """
-    import redis
-
-    try:
-        r = redis.Redis(
-            host=settings.redis_host,
-            port=settings.redis_port,
-            password=settings.redis_password,
-            decode_responses=True,
-        )
-        r.ping()
-        return {"status": "healthy", "cache": "redis"}
-    except Exception as e:
+    """Check Redis connectivity."""
+    client = get_redis_client(verify_ping=True)
+    if client is None:
         logger.error("Redis health check failed")
         raise HTTPException(status_code=503, detail="Redis unavailable")
+    return {"status": "healthy", "cache": "redis"}
 
 
-# Placeholder for API v1 routes
 @app.get(
     "/api/v1/test",
     summary="Test API endpoint",
@@ -159,34 +228,36 @@ async def api_test() -> dict[str, str]:
     return {"message": "API v1 is working", "version": settings.app_version}
 
 
-# Catch-all for unhandled routes
 @app.exception_handler(HTTPException)
-async def http_exception_handler(request: Request, exc: HTTPException):
-    """Handle HTTP exceptions with structured logging."""
+async def http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
+    """Handle HTTP exceptions with structured logging and a valid JSONResponse."""
     logger.warning(
         "HTTP exception raised",
         status_code=exc.status_code,
-        detail=exc.detail,
         path=request.url.path,
     )
-    return {
-        "error": exc.detail,
-        "status_code": exc.status_code,
-        "path": str(request.url),
-    }
+    return JSONResponse(
+        status_code=exc.status_code,
+        headers=exc.headers,
+        content={
+            "detail": exc.detail,
+            "error": exc.detail,
+            "status_code": exc.status_code,
+            "path": request.url.path,
+        },
+    )
 
 
-# Root endpoint
 @app.get(
     "/",
     summary="Root endpoint",
     description="Return basic application information.",
     tags=["root"],
 )
-async def root() -> dict[str, str]:
+async def root() -> dict[str, str | None]:
     """Root endpoint."""
     return {
         "app": settings.app_name,
         "version": settings.app_version,
-        "docs": "/docs",
+        "docs": "/docs" if settings.debug else None,
     }

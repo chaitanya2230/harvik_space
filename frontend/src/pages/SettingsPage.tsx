@@ -1,160 +1,155 @@
 /** Settings page for harvik_space. */
 
-import React, { useState, useEffect } from "react"
-import axios from "axios"
-import { Alert, Form, Input, Label, Button, Spinner, FormField } from "@/components/ui"
+import React, { useEffect, useState } from "react"
+import { useDispatch } from "react-redux"
 import { useNavigate } from "react-router-dom"
 
+import { Alert, Button, Input, Label } from "@/components/ui"
+import { apiClient, extractApiError, UserProfile } from "@/lib/api"
+import { logout, setUser as setReduxUser } from "@/redux/authSlice"
+
 function SettingsPage() {
-  const [user, setUser] = useState({
-    fullName: "",
-    email: "",
-    currentPassword: "",
-    newPassword: "",
-  })
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const dispatch = useDispatch()
   const navigate = useNavigate()
 
-  useEffect(() => {
-    const token = localStorage.getItem("access_token")
-    if (!token) {
-      navigate("/login")
-      return
-    }
+  const [fullName, setFullName] = useState("")
+  const [email, setEmail] = useState("")
+  const [currentPassword, setCurrentPassword] = useState("")
+  const [newPassword, setNewPassword] = useState("")
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [success, setSuccess] = useState<string | null>(null)
 
-    axios
-      .get("/api/user/profile", {
-        headers: { Authorization: `Bearer ${token}` },
-      })
+  useEffect(() => {
+    let active = true
+    apiClient
+      .get<UserProfile>("/api/user/profile")
       .then((response) => {
-        setUser(response.data)
+        if (!active) return
+        setFullName(response.data.full_name)
+        setEmail(response.data.email)
         setLoading(false)
       })
       .catch((err) => {
-        setError("Failed to load profile")
+        if (!active) return
+        setError(extractApiError(err, "Failed to load profile"))
         setLoading(false)
-        navigate("/login")
       })
-  }, [navigate])
+    return () => {
+      active = false
+    }
+  }, [])
 
   const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault()
-    setLoading(true)
     setError(null)
-
+    setSuccess(null)
     try {
-      await axios.put("/api/user/profile", { fullName: user.fullName }, {
-        headers: { Authorization: `Bearer ${localStorage.getItem("access_token")}` },
+      const res = await apiClient.put<UserProfile>("/api/user/profile", {
+        full_name: fullName.trim(),
       })
-      setLoading(false)
-    } catch (err: any) {
-      setError("Failed to update profile")
-      setLoading(false)
+      dispatch(setReduxUser(res.data))
+      setSuccess("Profile name updated.")
+    } catch (err) {
+      setError(extractApiError(err, "Failed to update profile"))
     }
   }
 
-  const handleChangePassword = async (e: React.MouseEvent<HTMLButtonElement>) => {
+  const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault()
-    setLoading(true)
     setError(null)
+    setSuccess(null)
 
-    if (user.newPassword.length < 6) {
-      setError("Password must be at least 6 characters")
-      setLoading(false)
+    if (newPassword.length < 8) {
+      setError("New password must be at least 8 characters long.")
       return
     }
 
     try {
-      await axios.put("/api/user/change-password", {
-        currentPassword: user.currentPassword,
-        newPassword: user.newPassword,
-      }, {
-        headers: { Authorization: `Bearer ${localStorage.getItem("access_token")}` },
+      await apiClient.put("/api/user/change-password", {
+        current_password: currentPassword,
+        new_password: newPassword,
       })
-      setLoading(false)
-    } catch (err: any) {
-      setError("Failed to change password. Current password may be incorrect.")
-      setLoading(false)
+      setCurrentPassword("")
+      setNewPassword("")
+      setSuccess("Password changed. Please sign in again with your new password.")
+      setTimeout(() => {
+        dispatch(logout())
+        navigate("/login")
+      }, 1200)
+    } catch (err) {
+      setError(extractApiError(err, "Failed to change password. Current password may be incorrect."))
     }
   }
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-100 flex items-center justify-center p-4">
-        <Spinner />
-      </div>
-    )
-  }
-
-  if (error) {
-    return (
-      <div className="mb-4 p-3 rounded bg-red-100 text-red-800">
-        <strong>{error}</strong>
+      <div className="flex items-center justify-center py-16">
+        <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
       </div>
     )
   }
 
   return (
-    <div className="min-h-screen bg-gray-100 flex items-center justify-center p-4">
-      <div className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full">
-        <h2 className="text-2xl font-bold text-center mb-6">Settings</h2>
+    <div className="max-w-lg mx-auto space-y-6">
+      <h1 className="text-2xl font-bold text-gray-900">Settings</h1>
 
-        {error && (
-          <div className="mb-4 p-3 rounded bg-red-100 text-red-800">
-            <strong>{error}</strong>
-          </div>
-        )}
+      {error && <Alert variant="destructive">{error}</Alert>}
+      {success && <Alert variant="success">{success}</Alert>}
 
-        <Form onSubmit={handleUpdateProfile} noValidate>
-          <FormField>
-            <Label>Full Name</Label>
-            <Input
-              value={user.fullName}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setUser({ ...user, fullName: e.target.value })}
-              required
-            />
-          </FormField>
+      <form
+        onSubmit={handleUpdateProfile}
+        className="bg-white p-6 rounded-lg border border-gray-200 shadow-sm space-y-4"
+      >
+        <h2 className="text-base font-semibold text-gray-900">Account Details</h2>
+        <div>
+          <Label htmlFor="settings-name">Full Name</Label>
+          <Input
+            id="settings-name"
+            value={fullName}
+            onChange={(e) => setFullName(e.target.value)}
+            required
+          />
+        </div>
+        <div>
+          <Label htmlFor="settings-email">Email</Label>
+          <Input id="settings-email" value={email} disabled />
+        </div>
+        <Button type="submit" className="w-full">
+          Save Profile
+        </Button>
+      </form>
 
-          <FormField>
-            <Label>Email</Label>
-            <Input
-              value={user.email}
-              disabled
-            />
-          </FormField>
-
-          <FormField>
-            <Label>Current Password</Label>
-            <Input
-              type="password"
-              placeholder="Current password"
-              value={user.currentPassword}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setUser({ ...user, currentPassword: e.target.value })}
-              required
-            />
-          </FormField>
-
-          <FormField>
-            <Label>New Password</Label>
-            <Input
-              type="password"
-              placeholder="New password (min 6 chars)"
-              value={user.newPassword}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setUser({ ...user, newPassword: e.target.value })}
-              required
-            />
-          </FormField>
-
-          <Button type="submit" className="w-full mb-3">
-            Update Profile
-          </Button>
-
-          <Button type="button" onClick={handleChangePassword} className="w-full">
-            Change Password
-          </Button>
-        </Form>
-      </div>
+      <form
+        onSubmit={handleChangePassword}
+        className="bg-white p-6 rounded-lg border border-gray-200 shadow-sm space-y-4"
+      >
+        <h2 className="text-base font-semibold text-gray-900">Change Password</h2>
+        <div>
+          <Label htmlFor="settings-cur-pw">Current Password</Label>
+          <Input
+            id="settings-cur-pw"
+            type="password"
+            value={currentPassword}
+            onChange={(e) => setCurrentPassword(e.target.value)}
+            required
+          />
+        </div>
+        <div>
+          <Label htmlFor="settings-new-pw">New Password (min 8 chars)</Label>
+          <Input
+            id="settings-new-pw"
+            type="password"
+            minLength={8}
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            required
+          />
+        </div>
+        <Button type="submit" variant="outline" className="w-full">
+          Change Password
+        </Button>
+      </form>
     </div>
   )
 }

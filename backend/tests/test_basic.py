@@ -1,6 +1,5 @@
 """Basic tests for the harvik_space backend."""
 
-import pytest
 
 from app.config import settings
 

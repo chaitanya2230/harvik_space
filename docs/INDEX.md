@@ -2,7 +2,30 @@
 
 This is the main entry point for all harvik_space technical documentation.
 
-## Documentation Index
+## Production Deployment & Operations Handbook (`docs/handbook/` — Current)
+
+| Document | Description | Status |
+|----------|-------------|--------|
+| [USER_GUIDE.md](./USER_GUIDE.md) | Step-by-step Administrator, Employee & Meeting User Guide | Current |
+| [PROJECT_ARCHITECTURE_AND_DATA_FLOW.md](./handbook/PROJECT_ARCHITECTURE_AND_DATA_FLOW.md) | Live system diagram, boundaries, auth/meeting/chat data flows | Current |
+| [COMPLETE_REPOSITORY_STRUCTURE.md](./handbook/COMPLETE_REPOSITORY_STRUCTURE.md) | Complete repository file tree and directory responsibilities | Current |
+| [MODULE_AND_COMPONENT_REFERENCE.md](./handbook/MODULE_AND_COMPONENT_REFERENCE.md) | Backend/frontend module map & safe developer extension guide | Current |
+| [API_AND_DATABASE_REFERENCE.md](./handbook/API_AND_DATABASE_REFERENCE.md) | All REST/WS endpoints and 12-table PostgreSQL schema | Current |
+| [ENVIRONMENT_VARIABLE_REFERENCE.md](./handbook/ENVIRONMENT_VARIABLE_REFERENCE.md) | Complete `.env` & production secret validation reference | Current |
+| [ZERO_COST_DEPLOYMENT_GUIDE.md](./handbook/ZERO_COST_DEPLOYMENT_GUIDE.md) | Strict `₹0` provider audit & company Linux deployment steps | Current |
+| [DEPLOYMENT_AND_ROLLBACK_GUIDE.md](./handbook/DEPLOYMENT_AND_ROLLBACK_GUIDE.md) | Release checklist, deploy commands, and rollback procedures | Current |
+| [DAILY_OPERATIONS_GUIDE.md](./handbook/DAILY_OPERATIONS_GUIDE.md) | Daily health checks, user provisioning, audit log review | Current |
+| [BACKUP_AND_RECOVERY_GUIDE.md](./handbook/BACKUP_AND_RECOVERY_GUIDE.md) | `pg_dump`/volume backup cron & verified restore drill | Current |
+| [SECURITY_AND_ACCESS_CONTROL_GUIDE.md](./handbook/SECURITY_AND_ACCESS_CONTROL_GUIDE.md) | Argon2id, PyJWT, Redis revocation, RBAC, IDOR, file security | Current |
+| [MONITORING_AND_TROUBLESHOOTING.md](./handbook/MONITORING_AND_TROUBLESHOOTING.md) | Health endpoints, `structlog`, and diagnostic runbook | Current |
+| [SCALING_AND_FUTURE_ARCHITECTURE.md](./handbook/SCALING_AND_FUTURE_ARCHITECTURE.md) | Growth plan for 50–100, 100–250, 250–500, and 500+ staff | Current |
+| [FUTURE_SPENDING_AND_UPGRADE_REGISTER.md](./handbook/FUTURE_SPENDING_AND_UPGRADE_REGISTER.md) | Dated (`2026-12-20`) upgrade trigger & official pricing register | Current |
+| [KNOWN_ISSUES_AND_LIMITATIONS.md](./handbook/KNOWN_ISSUES_AND_LIMITATIONS.md) | Verified capacity ceilings, blocked external checks, trade-offs | Current |
+| [FINAL_DEPLOYMENT_READINESS_REPORT.md](./handbook/FINAL_DEPLOYMENT_READINESS_REPORT.md) | 14-point deployment acceptance gate & readiness verdict | Current |
+
+---
+
+## Historical Phase 1–2 Documentation Index (`docs/` — Preserved)
 
 | Document | Description | Status |
 |----------|-------------|--------|
