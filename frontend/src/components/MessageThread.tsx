@@ -1,134 +1,234 @@
-/** Message thread component - displays messages in a conversation. */
+/** Message thread component - displays and manages messages in a conversation. */
 
 import React, { useEffect, useRef, useState } from "react"
-import axios from "axios"
+import { useSelector } from "react-redux"
+import { apiClient, ChatMessageItem, ConversationItem, extractApiError } from "@/lib/api"
+import { RootState } from "@/redux/store"
 
 interface MessageThreadProps {
-  conversation: any
-  conversations: any[]
+  conversation: ConversationItem
+  messages: ChatMessageItem[]
+  loading: boolean
+  onMessageUpdated: (updated: ChatMessageItem) => void
+  onMessageDeleted: (messageId: number) => void
+  onToggleFiles: () => void
+  showFiles: boolean
+  onBack?: () => void
 }
 
-function MessageThread({ conversation, conversations }: MessageThreadProps) {
-  const [messages, setMessages] = useState<any[]>([])
-  const [loading, setLoading] = useState(true)
+function MessageThread({
+  conversation,
+  messages,
+  loading,
+  onMessageUpdated,
+  onMessageDeleted,
+  onToggleFiles,
+  showFiles,
+  onBack,
+}: MessageThreadProps) {
+  const { user } = useSelector((state: RootState) => state.auth)
   const messagesEndRef = useRef<HTMLDivElement>(null)
+  const [editingId, setEditingId] = useState<number | null>(null)
+  const [editDraft, setEditDraft] = useState("")
+  const [actionError, setActionError] = useState<string | null>(null)
 
-  const scrollToBottom = () => {
+  useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })
+  }, [messages.length, conversation.id])
+
+  const displayName =
+    conversation.name ||
+    conversation.participants
+      .filter((p) => p.id !== user?.id)
+      .map((p) => p.full_name)
+      .join(", ") ||
+    (conversation.is_group ? "Group Chat" : "Direct Message")
+
+  const handleSaveEdit = async (messageId: number) => {
+    if (!editDraft.trim()) return
+    try {
+      const res = await apiClient.put<ChatMessageItem>(`/api/messages/${messageId}`, {
+        content: editDraft.trim(),
+      })
+      onMessageUpdated(res.data)
+      setEditingId(null)
+      setEditDraft("")
+      setActionError(null)
+    } catch (err) {
+      setActionError(extractApiError(err, "Failed to edit message"))
+    }
   }
 
-  useEffect(() => {
-    const token = localStorage.getItem("access_token")
-    if (!token || !conversation?.id) return
-
-    axios
-      .get(`/api/messages/conversation/${conversation.id}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      })
-      .then((response) => {
-        setMessages(response.data)
-        setLoading(false)
-        scrollToBottom()
-      })
-      .catch(() => {
-        setLoading(false)
-      })
-  }, [conversation?.id])
-
-  // Mark conversation as read when viewed
-  useEffect(() => {
-    const token = localStorage.getItem("access_token")
-    if (!token || !conversation?.id) return
-
-    axios
-      .post(
-        `/api/messages/conversation/${conversation.id}/read`,
-        {},
-        { headers: { Authorization: `Bearer ${token}` } }
-      )
-      .catch(() => {
-        // Silently fail - read status is best-effort
-      })
-  }, [conversation?.id])
+  const handleDelete = async (messageId: number) => {
+    try {
+      await apiClient.delete(`/api/messages/${messageId}`)
+      onMessageDeleted(messageId)
+      setActionError(null)
+    } catch (err) {
+      setActionError(extractApiError(err, "Failed to delete message"))
+    }
+  }
 
   if (loading) {
     return (
-      <div className="flex-1 flex items-center justify-center">
+      <div className="flex-1 flex items-center justify-center bg-white">
         <div className="text-center">
-          <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-          <p className="mt-2 text-gray-600">Loading messages...</p>
+          <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
+          <p className="mt-2 text-sm text-gray-600">Loading messages...</p>
         </div>
       </div>
     )
   }
 
-  const otherParticipants = (conversations || []).find((c) => c.id === conversation.id)
+  const orderedMessages = messages.slice().reverse()
 
   return (
-    <div className="flex-1 flex flex-col min-w-0 bg-white">
-      <div className="border-b border-gray-200 px-6 py-4 flex items-center justify-between">
-        <div className="flex items-center gap-3">
+    <div className="flex-1 flex flex-col min-w-0 bg-white min-h-0">
+      <div className="border-b border-gray-200 px-5 py-3.5 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Back to conversations"
+              className="md:hidden px-2 py-1 rounded border border-gray-300 text-xs font-medium text-gray-700 hover:bg-gray-50 shrink-0"
+            >
+              ← Chats
+            </button>
+          )}
           <div
-            className={`w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-bold ${
-              conversation.is_group ? "bg-blue-500" : "bg-gray-400"
+            className={`w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-bold shrink-0 ${
+              conversation.is_group ? "bg-blue-500" : "bg-gray-500"
             }`}
           >
-            {conversation.name ? conversation.name.charAt(0).toUpperCase() : "?"}
+            {displayName.charAt(0).toUpperCase()}
           </div>
-          <div>
-            <h2 className="text-sm font-bold text-gray-900">
-              {conversation.name ||
-                (conversation.is_group ? "Group Chat" : "Direct Message")}
-            </h2>
-            <p className="text-xs text-gray-500">
-              {conversation.is_group ? "Group conversation" : "Direct message"}
+          <div className="min-w-0">
+            <h2 className="text-sm font-bold text-gray-900 truncate">{displayName}</h2>
+            <p className="text-xs text-gray-500 truncate">
+              {conversation.is_group
+                ? `Group · ${conversation.participants.length} members`
+                : "Direct conversation"}
             </p>
           </div>
         </div>
+        <button
+          type="button"
+          onClick={onToggleFiles}
+          aria-pressed={showFiles}
+          className={`px-3 py-1.5 rounded-md text-xs font-medium border shrink-0 ${
+            showFiles
+              ? "bg-primary text-white border-primary"
+              : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+          }`}
+        >
+          📎 Shared Files
+        </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {messages.length === 0 ? (
+      {actionError && (
+        <div className="px-4 py-2 bg-red-50 text-red-700 text-xs border-b border-red-100">
+          {actionError}
+        </div>
+      )}
+
+      <div className="flex-1 overflow-y-auto p-4 space-y-3">
+        {orderedMessages.length === 0 ? (
           <div className="text-center text-gray-400 text-sm mt-10">
-            No messages yet. Start the conversation!
+            No messages yet. Start the conversation below.
           </div>
         ) : (
-          messages
-            .slice()
-            .reverse()
-            .map((msg) => (
+          orderedMessages.map((msg) => {
+            const isOwn = user?.id === msg.sender_id
+            return (
               <div
                 key={msg.id}
-                className={`flex ${
-                  msg.is_deleted ? "opacity-50" : ""
-                } ${msg.sender_is_current_user ? "justify-end" : "justify-start"}`}
+                className={`flex ${isOwn ? "justify-end" : "justify-start"}`}
               >
                 <div
-                  className={`max-w-[80%] px-4 py-2 rounded-lg rounded-tr-none rounded-tl-none break-words ${
-                    msg.sender_is_current_user
+                  className={`max-w-[78%] px-3.5 py-2 rounded-lg break-words ${
+                    isOwn
                       ? "bg-primary text-white"
                       : "bg-gray-100 text-gray-900"
                   }`}
                 >
-                  {msg.is_deleted ? (
-                    <span className="text-gray-400 text-sm italic">This message was deleted</span>
-                  ) : (
-                    <span>{msg.content}</span>
-                  )}
-                  <div className="text-[10px] text-gray-400 mt-1 text-right">
-                    {new Date(msg.created_at).toLocaleTimeString([], {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </div>
-                  {msg.edited_at && (
-                    <div className="text-[10px] text-gray-500 text-right">
-                      Edited
+                  {!isOwn && msg.sender_name && (
+                    <div className="text-[11px] font-semibold text-gray-600 mb-0.5">
+                      {msg.sender_name}
                     </div>
                   )}
+
+                  {msg.is_deleted ? (
+                    <span className={`text-xs italic ${isOwn ? "text-blue-100" : "text-gray-400"}`}>
+                      This message was deleted
+                    </span>
+                  ) : editingId === msg.id ? (
+                    <div className="space-y-2 min-w-[200px]">
+                      <input
+                        type="text"
+                        value={editDraft}
+                        onChange={(e) => setEditDraft(e.target.value)}
+                        className="w-full px-2 py-1 rounded text-xs text-gray-900 bg-white"
+                      />
+                      <div className="flex gap-2 justify-end text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          className="underline"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveEdit(msg.id)}
+                          className="font-semibold underline"
+                        >
+                          Save
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-sm whitespace-pre-wrap">{msg.content}</p>
+                  )}
+
+                  <div
+                    className={`mt-1 flex items-center justify-end gap-2 text-[10px] ${
+                      isOwn ? "text-blue-100" : "text-gray-500"
+                    }`}
+                  >
+                    <span>
+                      {new Date(msg.created_at).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                    {msg.edited_at && !msg.is_deleted && <span>· Edited</span>}
+                    {isOwn && !msg.is_deleted && editingId !== msg.id && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingId(msg.id)
+                            setEditDraft(msg.content)
+                          }}
+                          className="hover:underline"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(msg.id)}
+                          className="hover:underline"
+                        >
+                          Delete
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
-            ))
+            )
+          })
         )}
         <div ref={messagesEndRef} />
       </div>

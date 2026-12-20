@@ -1,20 +1,30 @@
-/** Meeting room page - active video conference with controls and participant list. */
+/** Meeting room page - real LiveKit WebRTC conference with controls, screen share, in-meeting chat, reactions, and host controls. */
 
-import React, { useEffect, useState, useRef } from "react"
-import { useNavigate, useLocation } from "react-router-dom"
-import axios from "axios"
+import React, { useCallback, useEffect, useRef, useState } from "react"
+import { useSelector } from "react-redux"
+import { useLocation, useNavigate, useParams } from "react-router-dom"
+import {
+  ConnectionState,
+  Participant,
+  Room,
+  RoomEvent,
+  Track,
+  VideoPresets,
+} from "livekit-client"
 
+import ParticipantList, { LiveParticipantSummary } from "@/components/ParticipantList"
 import { Button } from "@/components/ui/button"
-import ParticipantList from "@/components/ParticipantList"
-import VideoGrid from "@/components/VideoGrid"
-
-interface MeetingRoomRouteParams {
-  meetingId: string
-}
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import VideoGrid, { VideoTileData } from "@/components/VideoGrid"
+import { apiClient, extractApiError, MeetingItem } from "@/lib/api"
+import { RootState } from "@/redux/store"
 
 interface MeetingRoomState {
   token: string
   roomName: string
+  livekitUrl: string
+  isHost: boolean
+  meetingTitle?: string
   participantName: string
   cameraEnabled: boolean
   microphoneEnabled: boolean
@@ -22,160 +32,608 @@ interface MeetingRoomState {
   selectedMicId?: string
 }
 
+interface InMeetingChatItem {
+  id: string
+  sender: string
+  text: string
+  timestamp: string
+  kind: "chat" | "reaction"
+}
+
 function MeetingRoomPage() {
   const navigate = useNavigate()
   const location = useLocation()
-  const [error, setError] = useState<string | null>(null)
-  const [isConnected, setIsConnected] = useState(false)
-  const [localTracks, setLocalTracks] = useState<MediaStreamTrack[]>([])
+  const { meetingId } = useParams<{ meetingId: string }>()
+  const { user } = useSelector((state: RootState) => state.auth)
 
-  const roomState = (location.state as MeetingRoomState) || {}
+  const initialState = (location.state as MeetingRoomState | null) || null
+  const meetingIdNum = meetingId ? Number(meetingId) : NaN
+
+  const [connState, setConnState] = useState<string>("connecting")
+  const [error, setError] = useState<string | null>(null)
+  const [roomTitle, setRoomTitle] = useState<string>(initialState?.meetingTitle || "Meeting")
+  const [isHost, setIsHost] = useState<boolean>(initialState?.isHost || false)
+  const [camEnabled, setCamEnabled] = useState<boolean>(initialState?.cameraEnabled ?? false)
+  const [micEnabled, setMicEnabled] = useState<boolean>(initialState?.microphoneEnabled ?? true)
+  const [screenSharing, setScreenSharing] = useState<boolean>(false)
+  const [layoutMode, setLayoutMode] = useState<"gallery" | "speaker">("gallery")
+  const [sidePanel, setSidePanel] = useState<"participants" | "chat" | null>("participants")
+  const [tiles, setTiles] = useState<VideoTileData[]>([])
+  const [participantSummaries, setParticipantSummaries] = useState<LiveParticipantSummary[]>([])
+  const [chatMessages, setChatMessages] = useState<InMeetingChatItem[]>([])
+  const [chatDraft, setChatDraft] = useState("")
+  const [reactionBanner, setReactionBanner] = useState<string | null>(null)
+  const [reconnectNonce, setReconnectNonce] = useState(0)
+  const [confirmAction, setConfirmAction] = useState<
+    { kind: "end" } | { kind: "remove"; identity: string } | null
+  >(null)
+
+  const roomRef = useRef<Room | null>(null)
+  const reactionTimerRef = useRef<number | null>(null)
+
+  const syncParticipants = useCallback((room: Room) => {
+    const activeSpeakers = new Set(room.activeSpeakers.map((p) => p.identity))
+    const allParticipants: Participant[] = [
+      room.localParticipant,
+      ...Array.from(room.remoteParticipants.values()),
+    ]
+
+    const nextTiles: VideoTileData[] = allParticipants.map((p) => {
+      const camPub = p.getTrackPublication(Track.Source.Camera)
+      const micPub = p.getTrackPublication(Track.Source.Microphone)
+      const screenPub = p.getTrackPublication(Track.Source.ScreenShare)
+      return {
+        participant: p,
+        isLocal: p === room.localParticipant,
+        isSpeaking: activeSpeakers.has(p.identity) || p.isSpeaking,
+        videoPublication: camPub,
+        screenPublication: screenPub,
+        audioMuted: !micPub || micPub.isMuted,
+      }
+    })
+
+    const nextSummaries: LiveParticipantSummary[] = nextTiles.map((t) => ({
+      identity: t.participant.identity,
+      name: t.participant.name || t.participant.identity,
+      isLocal: t.isLocal,
+      isSpeaking: t.isSpeaking,
+      audioMuted: t.audioMuted,
+      videoMuted: !t.videoPublication || t.videoPublication.isMuted,
+    }))
+
+    setTiles(nextTiles)
+    setParticipantSummaries(nextSummaries)
+  }, [])
 
   useEffect(() => {
-    if (!roomState.token || !roomState.roomName) {
-      navigate("/meetings")
+    if (!Number.isFinite(meetingIdNum) || meetingIdNum <= 0) {
+      navigate("/meetings", { replace: true })
       return
     }
 
-    // Initialize media tracks based on lobby settings
-    const initMedia = async () => {
-      const tracks: MediaStreamTrack[] = []
+    let cancelled = false
+    const room = new Room({
+      adaptiveStream: true,
+      dynacast: true,
+      videoCaptureDefaults: {
+        resolution: VideoPresets.h540.resolution,
+      },
+      publishDefaults: {
+        simulcast: true,
+      },
+    })
+    roomRef.current = room
 
-      if (roomState.cameraEnabled) {
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({
-            video: roomState.selectedCameraId
-              ? { deviceId: { exact: roomState.selectedCameraId } }
-              : true,
+    const connectRoom = async () => {
+      try {
+        let token = initialState?.token
+        let livekitUrl = initialState?.livekitUrl
+        let hostFlag = initialState?.isHost ?? false
+        let title = initialState?.meetingTitle || "Meeting"
+
+        if (!token || !livekitUrl) {
+          const [mRes, tRes] = await Promise.all([
+            apiClient.get<MeetingItem>(`/api/meetings/${meetingIdNum}`),
+            apiClient.post<{
+              token: string
+              room_name: string
+              livekit_url: string
+              is_host: boolean
+            }>("/api/meetings/token", {
+              meeting_id: meetingIdNum,
+              participant_name: user?.full_name || undefined,
+            }),
+          ])
+          title = mRes.data.title
+          token = tRes.data.token
+          livekitUrl = tRes.data.livekit_url
+          hostFlag = tRes.data.is_host
+          await apiClient.post(`/api/meetings/${meetingIdNum}/join`).catch(() => {})
+        }
+
+        if (cancelled) return
+        setRoomTitle(title)
+        setIsHost(hostFlag)
+
+        const refresh = () => {
+          if (!cancelled) syncParticipants(room)
+        }
+
+        room
+          .on(RoomEvent.ConnectionStateChanged, (state: ConnectionState) => {
+            if (!cancelled) setConnState(state)
           })
-          const videoTrack = stream.getVideoTracks()[0]
-          if (videoTrack) tracks.push(videoTrack)
-        } catch (err) {
-          setError("Camera access denied")
+          .on(RoomEvent.ParticipantConnected, refresh)
+          .on(RoomEvent.ParticipantDisconnected, refresh)
+          .on(RoomEvent.TrackSubscribed, refresh)
+          .on(RoomEvent.TrackUnsubscribed, refresh)
+          .on(RoomEvent.TrackMuted, refresh)
+          .on(RoomEvent.TrackUnmuted, refresh)
+          .on(RoomEvent.LocalTrackPublished, refresh)
+          .on(RoomEvent.LocalTrackUnpublished, refresh)
+          .on(RoomEvent.ActiveSpeakersChanged, refresh)
+          .on(RoomEvent.Disconnected, () => {
+            if (!cancelled) setConnState("disconnected")
+          })
+          .on(RoomEvent.DataReceived, (payload: Uint8Array, participant?: Participant) => {
+            if (cancelled) return
+            try {
+              const decoded = JSON.parse(new TextDecoder().decode(payload)) as {
+                kind?: string
+                text?: string
+              }
+              const sender = participant?.name || participant?.identity || "Participant"
+              if (decoded.kind === "reaction" && decoded.text) {
+                setReactionBanner(`${sender} reacted ${decoded.text}`)
+                if (reactionTimerRef.current) {
+                  window.clearTimeout(reactionTimerRef.current)
+                }
+                reactionTimerRef.current = window.setTimeout(() => {
+                  setReactionBanner(null)
+                }, 3000)
+              }
+              if (decoded.text) {
+                setChatMessages((prev) => [
+                  ...prev,
+                  {
+                    id: `${Date.now()}_${Math.random()}`,
+                    sender,
+                    text: decoded.text || "",
+                    timestamp: new Date().toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    }),
+                    kind: decoded.kind === "reaction" ? "reaction" : "chat",
+                  },
+                ])
+              }
+            } catch {
+              // Ignore malformed data packets
+            }
+          })
+
+        await room.connect(livekitUrl, token)
+        if (cancelled) {
+          await room.disconnect()
+          return
+        }
+
+        setConnState("connected")
+
+        if (initialState?.microphoneEnabled ?? true) {
+          try {
+            await room.localParticipant.setMicrophoneEnabled(true, {
+              deviceId: initialState?.selectedMicId,
+            })
+            setMicEnabled(true)
+          } catch {
+            setMicEnabled(false)
+          }
+        } else {
+          setMicEnabled(false)
+        }
+
+        if (initialState?.cameraEnabled ?? false) {
+          try {
+            await room.localParticipant.setCameraEnabled(true, {
+              deviceId: initialState?.selectedCameraId,
+            })
+            setCamEnabled(true)
+          } catch {
+            setCamEnabled(false)
+          }
+        } else {
+          setCamEnabled(false)
+        }
+
+        syncParticipants(room)
+      } catch (err) {
+        if (!cancelled) {
+          setError(extractApiError(err, "Failed to connect to LiveKit meeting server"))
+          setConnState("failed")
         }
       }
-
-      if (roomState.microphoneEnabled) {
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia({
-            audio: roomState.selectedMicId
-              ? { deviceId: { exact: roomState.selectedMicId } }
-              : true,
-          })
-          const audioTrack = stream.getAudioTracks()[0]
-          if (audioTrack) tracks.push(audioTrack)
-        } catch (err) {
-          setError("Microphone access denied")
-        }
-      }
-
-      setLocalTracks(tracks)
-      setIsConnected(true)
     }
 
-    initMedia()
+    connectRoom()
 
     return () => {
-      localTracks.forEach((track) => track.stop())
+      cancelled = true
+      if (reactionTimerRef.current) {
+        window.clearTimeout(reactionTimerRef.current)
+        reactionTimerRef.current = null
+      }
+      room.disconnect()
+      roomRef.current = null
     }
-  }, [roomState, navigate])
+  }, [meetingIdNum, reconnectNonce])
 
-  const handleLeave = () => {
-    localTracks.forEach((track) => track.stop())
+  const handleLeave = async () => {
+    roomRef.current?.disconnect()
+    if (Number.isFinite(meetingIdNum)) {
+      await apiClient.post(`/api/meetings/${meetingIdNum}/leave`).catch(() => {})
+    }
     navigate("/meetings")
   }
 
-  const handleToggleCamera = () => {
-    const videoTrack = localTracks.find((t) => t.kind === "video")
-    if (videoTrack) {
-      videoTrack.enabled = !videoTrack.enabled
+  const handleEndMeeting = () => {
+    setConfirmAction({ kind: "end" })
+  }
+
+  const executeEndMeeting = async () => {
+    try {
+      await apiClient.post(`/api/meetings/${meetingIdNum}/end`)
+      roomRef.current?.disconnect()
+      navigate("/meetings")
+    } catch (err) {
+      setError(extractApiError(err, "Failed to end meeting"))
     }
   }
 
-  const handleToggleMicrophone = () => {
-    const audioTrack = localTracks.find((t) => t.kind === "audio")
-    if (audioTrack) {
-      audioTrack.enabled = !audioTrack.enabled
+  const handleToggleCamera = async () => {
+    const room = roomRef.current
+    if (!room) return
+    const next = !camEnabled
+    try {
+      await room.localParticipant.setCameraEnabled(next)
+      setCamEnabled(next)
+      syncParticipants(room)
+    } catch {
+      setError("Could not toggle camera (permission denied or unavailable)")
     }
   }
 
-  if (!isConnected) {
+  const handleToggleMic = async () => {
+    const room = roomRef.current
+    if (!room) return
+    const next = !micEnabled
+    try {
+      await room.localParticipant.setMicrophoneEnabled(next)
+      setMicEnabled(next)
+      syncParticipants(room)
+    } catch {
+      setError("Could not toggle microphone (permission denied or unavailable)")
+    }
+  }
+
+  const handleToggleScreenShare = async () => {
+    const room = roomRef.current
+    if (!room) return
+    const next = !screenSharing
+    try {
+      await room.localParticipant.setScreenShareEnabled(next)
+      setScreenSharing(next)
+      syncParticipants(room)
+    } catch {
+      setError("Screen sharing cancelled or not permitted by browser")
+    }
+  }
+
+  const sendDataPacket = async (kind: "chat" | "reaction", text: string) => {
+    const room = roomRef.current
+    if (!room || !text.trim()) return
+    const bytes = new TextEncoder().encode(JSON.stringify({ kind, text: text.trim() }))
+    await room.localParticipant.publishData(bytes, { reliable: true })
+    const sender = room.localParticipant.name || user?.full_name || "You"
+    setChatMessages((prev) => [
+      ...prev,
+      {
+        id: `${Date.now()}_${Math.random()}`,
+        sender,
+        text: text.trim(),
+        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        kind,
+      },
+    ])
+  }
+
+  const handleSendChat = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!chatDraft.trim()) return
+    await sendDataPacket("chat", chatDraft)
+    setChatDraft("")
+  }
+
+  const handleMuteParticipant = async (identity: string) => {
+    try {
+      await apiClient.post(`/api/meetings/${meetingIdNum}/participants/${identity}/mute`, {
+        muted: true,
+      })
+    } catch (err) {
+      setError(extractApiError(err, "Failed to mute participant"))
+    }
+  }
+
+  const handleRemoveParticipant = (identity: string) => {
+    setConfirmAction({ kind: "remove", identity })
+  }
+
+  const executeRemoveParticipant = async (identity: string) => {
+    try {
+      await apiClient.delete(`/api/meetings/${meetingIdNum}/participants/${identity}`)
+    } catch (err) {
+      setError(extractApiError(err, "Failed to remove participant"))
+    }
+  }
+
+  if (connState === "connecting") {
     return (
-      <div className="min-h-screen bg-gray-100 flex items-center justify-center">
+      <div className="min-h-screen bg-gray-900 text-white flex items-center justify-center">
         <div className="text-center">
-          <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-          <p className="mt-2 text-gray-600">Connecting to meeting...</p>
+          <div className="inline-block animate-spin rounded-full h-10 w-10 border-b-2 border-white" />
+          <p className="mt-3 text-sm text-gray-300">Connecting to LiveKit media server...</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (connState === "failed" && error) {
+    return (
+      <div className="min-h-screen bg-gray-900 flex items-center justify-center p-4">
+        <div className="bg-white p-6 rounded-xl max-w-md w-full space-y-4">
+          <h2 className="text-lg font-bold text-gray-900">Unable to Join Meeting</h2>
+          <div role="alert" className="p-3 rounded bg-red-50 text-red-800 text-sm">
+            {error}
+          </div>
+          <Button onClick={() => navigate("/meetings")} className="w-full">
+            Back to Meetings
+          </Button>
         </div>
       </div>
     )
   }
 
   return (
-    <div className="min-h-screen bg-gray-900">
-      <header className="bg-gray-800 border-b border-gray-700 p-4 flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 bg-primary rounded-full flex items-center justify-center text-white font-bold">
-            M
-          </div>
-          <h1 className="text-lg font-bold text-white">{roomState.roomName || "Meeting"}</h1>
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="text-xs text-gray-400">Connected</span>
-          <Button
-            onClick={handleLeave}
-            variant="destructive"
-            size="sm"
+    <div className="h-screen bg-gray-900 flex flex-col text-white overflow-hidden">
+      <header className="bg-gray-800 border-b border-gray-700 px-4 py-3 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <h1 className="text-base md:text-lg font-bold truncate">{roomTitle}</h1>
+          <span
+            className={`px-2 py-0.5 rounded-full text-xs capitalize ${
+              connState === "connected"
+                ? "bg-green-900/60 text-green-300"
+                : connState === "reconnecting"
+                ? "bg-amber-900/60 text-amber-300"
+                : "bg-red-900/60 text-red-300"
+            }`}
           >
+            {connState}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setLayoutMode((m) => (m === "gallery" ? "speaker" : "gallery"))}
+            className="px-3 py-1.5 rounded-md bg-gray-700 hover:bg-gray-600 text-xs font-medium"
+          >
+            {layoutMode === "gallery" ? "Speaker View" : "Gallery View"}
+          </button>
+          {isHost && (
+            <Button onClick={handleEndMeeting} variant="destructive" size="sm">
+              End All
+            </Button>
+          )}
+          <Button onClick={handleLeave} variant="destructive" size="sm">
             Leave
           </Button>
         </div>
       </header>
 
-      <div className="flex flex-col h-[calc(100vh-56px)]">
-        <main className="flex-1 overflow-hidden bg-gray-900">
-          <VideoGrid
-            localTracks={localTracks}
-            roomName={roomState.roomName || ""}
-            participantName={roomState.participantName || "You"}
-          />
-        </main>
+      {error && (
+        <div className="bg-red-900/80 text-red-100 text-xs px-4 py-2 flex items-center justify-between">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)} className="underline ml-4">
+            Dismiss
+          </button>
+        </div>
+      )}
 
-        <footer className="bg-gray-800 border-t border-gray-700 p-4 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
+      {reactionBanner && (
+        <div className="bg-primary/90 text-white text-xs text-center py-1.5 font-medium">
+          {reactionBanner}
+        </div>
+      )}
+
+      {connState === "disconnected" && (
+        <div
+          role="alert"
+          className="bg-amber-950/90 border-b border-amber-700 text-amber-100 text-xs px-4 py-2.5 flex flex-wrap items-center justify-between gap-3"
+        >
+          <span>You were disconnected from the meeting room.</span>
+          <div className="flex items-center gap-2">
             <Button
-              onClick={handleToggleCamera}
+              size="sm"
               variant="outline"
-              size="icon"
-              className={localTracks.some((t) => t.kind === "video" && !t.enabled) ? "text-red-400" : ""}
+              className="text-gray-900 bg-white hover:bg-gray-100"
+              onClick={() => {
+                setError(null)
+                setConnState("connecting")
+                setReconnectNonce((n) => n + 1)
+              }}
             >
-              📹
+              Rejoin
             </Button>
-            <Button
-              onClick={handleToggleMicrophone}
-              variant="outline"
-              size="icon"
-              className={localTracks.some((t) => t.kind === "audio" && !t.enabled) ? "text-red-400" : ""}
-            >
-              🎤
-            </Button>
-            <Button
-              onClick={() => {}}
-              variant="outline"
-              size="icon"
-            >
-              🖥️
-            </Button>
-            <Button
-              onClick={() => {}}
-              variant="outline"
-              size="icon"
-            >
-              💬
+            <Button size="sm" variant="destructive" onClick={() => navigate("/meetings")}>
+              Back to Meetings
             </Button>
           </div>
-          <ParticipantList roomName={roomState.roomName || ""} />
-        </footer>
+        </div>
+      )}
+
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        <main className="flex-1 min-w-0">
+          <VideoGrid tiles={tiles} layoutMode={layoutMode} />
+        </main>
+
+        {sidePanel === "participants" && (
+          <ParticipantList
+            participants={participantSummaries}
+            isHost={isHost}
+            onMuteParticipant={handleMuteParticipant}
+            onRemoveParticipant={handleRemoveParticipant}
+          />
+        )}
+
+        {sidePanel === "chat" && (
+          <aside className="w-80 bg-gray-800 border-l border-gray-700 flex flex-col h-full">
+            <div className="p-3 border-b border-gray-700 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-white">In-Meeting Chat</h3>
+              <button
+                type="button"
+                onClick={() => setSidePanel(null)}
+                aria-label="Close in-meeting chat"
+                className="text-xs text-gray-400 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3 space-y-2">
+              {chatMessages.length === 0 ? (
+                <p className="text-xs text-gray-400 text-center mt-8">No messages yet.</p>
+              ) : (
+                chatMessages.map((msg) => (
+                  <div key={msg.id} className="bg-gray-700/60 rounded-lg p-2 text-xs">
+                    <div className="flex justify-between text-gray-400 mb-0.5">
+                      <span className="font-semibold text-gray-200">{msg.sender}</span>
+                      <span>{msg.timestamp}</span>
+                    </div>
+                    <p className="text-white break-words">{msg.text}</p>
+                  </div>
+                ))
+              )}
+            </div>
+            <form onSubmit={handleSendChat} className="p-3 border-t border-gray-700 flex gap-2">
+              <input
+                type="text"
+                value={chatDraft}
+                onChange={(e) => setChatDraft(e.target.value)}
+                placeholder="Message room..."
+                className="flex-1 px-2.5 py-1.5 rounded bg-gray-900 border border-gray-700 text-xs text-white"
+              />
+              <Button type="submit" size="sm">
+                Send
+              </Button>
+            </form>
+          </aside>
+        )}
       </div>
+
+      <footer className="bg-gray-800 border-t border-gray-700 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleToggleMic}
+            aria-label={micEnabled ? "Mute microphone" : "Unmute microphone"}
+            className={`px-3 py-2 rounded-md text-xs font-medium ${
+              micEnabled ? "bg-gray-700 hover:bg-gray-600" : "bg-red-600 hover:bg-red-700"
+            }`}
+          >
+            {micEnabled ? "🎤 Mic On" : "🔇 Muted"}
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleCamera}
+            aria-label={camEnabled ? "Turn off camera" : "Turn on camera"}
+            className={`px-3 py-2 rounded-md text-xs font-medium ${
+              camEnabled ? "bg-gray-700 hover:bg-gray-600" : "bg-red-600 hover:bg-red-700"
+            }`}
+          >
+            {camEnabled ? "📹 Cam On" : "🚫 Cam Off"}
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleScreenShare}
+            aria-label={screenSharing ? "Stop screen share" : "Share screen"}
+            className={`px-3 py-2 rounded-md text-xs font-medium ${
+              screenSharing ? "bg-primary text-white" : "bg-gray-700 hover:bg-gray-600"
+            }`}
+          >
+            {screenSharing ? "🖥️ Stop Share" : "🖥️ Share Screen"}
+          </button>
+          <button
+            type="button"
+            onClick={() => sendDataPacket("reaction", "👍")}
+            aria-label="Send thumbs up reaction"
+            className="px-2.5 py-2 rounded-md bg-gray-700 hover:bg-gray-600 text-xs"
+          >
+            👍
+          </button>
+          <button
+            type="button"
+            onClick={() => sendDataPacket("reaction", "✋")}
+            aria-label="Raise hand"
+            className="px-2.5 py-2 rounded-md bg-gray-700 hover:bg-gray-600 text-xs"
+          >
+            ✋
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              setSidePanel((p) => (p === "participants" ? null : "participants"))
+            }
+            className={`px-3 py-2 rounded-md text-xs font-medium ${
+              sidePanel === "participants" ? "bg-primary" : "bg-gray-700 hover:bg-gray-600"
+            }`}
+          >
+            👥 Participants ({participantSummaries.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSidePanel((p) => (p === "chat" ? null : "chat"))}
+            className={`px-3 py-2 rounded-md text-xs font-medium ${
+              sidePanel === "chat" ? "bg-primary" : "bg-gray-700 hover:bg-gray-600"
+            }`}
+          >
+            💬 Chat
+          </button>
+        </div>
+      </footer>
+
+      <ConfirmDialog
+        open={confirmAction !== null}
+        title={confirmAction?.kind === "end" ? "End Meeting" : "Remove Participant"}
+        description={
+          confirmAction?.kind === "end"
+            ? "End this meeting for everyone and disconnect all participants?"
+            : "Remove this participant from the active meeting?"
+        }
+        confirmLabel={confirmAction?.kind === "end" ? "End Meeting" : "Remove"}
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={() => {
+          if (!confirmAction) return
+          const action = confirmAction
+          setConfirmAction(null)
+          if (action.kind === "end") {
+            executeEndMeeting()
+          } else {
+            executeRemoveParticipant(action.identity)
+          }
+        }}
+      />
     </div>
   )
 }

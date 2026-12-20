@@ -9,10 +9,9 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.database import Base, User, Conversation, ConversationParticipant, Message
+from app.database import Base, ConversationParticipant, User
 from app.schemas import ConversationCreate, MessageCreate
 from app.services import conversation_service, message_service
-
 
 # Use in-memory SQLite for testing
 TEST_DATABASE_URL = "sqlite:///:memory:"

@@ -9,11 +9,10 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.database import Base, User, Meeting, MeetingParticipant
-from app.schemas import MeetingCreate, MeetingUpdate, LiveKitTokenRequest
+from app.database import Base, User
+from app.livekit import build_room_name, generate_livekit_token, verify_livekit_token
+from app.schemas import MeetingCreate, MeetingUpdate
 from app.services import meeting_service
-from app.livekit import generate_livekit_token, verify_livekit_token, build_room_name
-
 
 # Use in-memory SQLite for testing
 TEST_DATABASE_URL = "sqlite:///:memory:"

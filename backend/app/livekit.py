@@ -1,29 +1,22 @@
-"""LiveKit participant token generation.
+"""LiveKit participant token generation and room management.
 
-LiveKit tokens are standard JWTs with video room grants.
-Since the livekit-server-sdk package is not available in this environment,
-tokens are generated manually using python-jose (already a project dependency).
-
-Token structure:
-{
-  "sub": "<participant-identity>",
-  "name": "<display-name>",
-  "video": {
-    "room": "<room-name>",
-    "roomJoin": true,
-    "canPublish": true,
-    "canSubscribe": true,
-    "canPublishData": true
-  },
-  "exp": <unix-timestamp>
-}
+Uses LiveKit's official `livekit-api` SDK so tokens carry standard LiveKit
+claims (`iss` = LIVEKIT_API_KEY, signed with LIVEKIT_API_SECRET, `nbf`, `exp`,
+`sub`, `name`, and `video` grants).
 """
 
-import time
-from jose import JWTError, jwt
+import asyncio
+import datetime as dt
+import logging
 from typing import Optional
 
+import jwt
+from jwt.exceptions import PyJWTError
+from livekit import api as lk_api
+
 from app.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 def generate_livekit_token(
@@ -34,62 +27,141 @@ def generate_livekit_token(
     can_publish: bool = True,
     can_subscribe: bool = True,
     can_publish_data: bool = True,
+    is_host: bool = False,
 ) -> str:
-    """Generate a short-lived, room-scoped LiveKit participant token.
-
-    Args:
-        room_name: The LiveKit room name the participant may join.
-        participant_identity: Unique identity for the participant (e.g. user ID).
-        participant_name: Optional display name for the participant.
-        ttl_seconds: Token time-to-live in seconds (default 1 hour).
-        can_publish: Whether the participant can publish tracks.
-        can_subscribe: Whether the participant can subscribe to tracks.
-        can_publish_data: Whether the participant can publish data messages.
-
-    Returns:
-        A signed JWT access token string.
-    """
-    now = int(time.time())
-    payload = {
-        "sub": participant_identity,
-        "name": participant_name or participant_identity,
-        "video": {
-            "room": room_name,
-            "roomJoin": True,
-            "canPublish": can_publish,
-            "canSubscribe": can_subscribe,
-            "canPublishData": can_publish_data,
-        },
-        "exp": now + ttl_seconds,
-    }
-
-    token = jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
-    return token
+    """Generate a short-lived, room-scoped LiveKit participant token."""
+    grants = lk_api.VideoGrants(
+        room_join=True,
+        room=room_name,
+        can_publish=can_publish,
+        can_subscribe=can_subscribe,
+        can_publish_data=can_publish_data,
+        room_admin=is_host,
+    )
+    token = (
+        lk_api.AccessToken(settings.livekit_api_key, settings.livekit_api_secret)
+        .with_identity(participant_identity)
+        .with_name(participant_name or participant_identity)
+        .with_ttl(dt.timedelta(seconds=ttl_seconds))
+        .with_grants(grants)
+    )
+    return token.to_jwt()
 
 
 def verify_livekit_token(token: str) -> Optional[dict]:
-    """Verify and decode a LiveKit participant token.
-
-    Args:
-        token: The JWT token string to verify.
-
-    Returns:
-        The decoded token payload if valid, None otherwise.
-    """
+    """Verify and decode a LiveKit participant token against LiveKit credentials."""
     try:
-        payload = jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
+        payload = jwt.decode(
+            token,
+            settings.livekit_api_secret,
+            algorithms=["HS256"],
+            issuer=settings.livekit_api_key,
+        )
         return payload
-    except JWTError:
+    except PyJWTError:
         return None
 
 
 def build_room_name(meeting_id: int) -> str:
-    """Build a deterministic LiveKit room name from a meeting ID.
-
-    Args:
-        meeting_id: The application meeting ID.
-
-    Returns:
-        A room name string scoped to the meeting.
-    """
+    """Build a deterministic LiveKit room name from a meeting ID."""
     return f"harvik_meeting_{meeting_id}"
+
+
+def _livekit_http_url() -> str:
+    """Convert ws:// or wss:// LiveKit URL to http:// or https:// for RoomService."""
+    url = settings.livekit_url
+    if url.startswith("wss://"):
+        return "https://" + url[len("wss://") :]
+    if url.startswith("ws://"):
+        return "http://" + url[len("ws://") :]
+    return url
+
+
+async def check_livekit_health() -> str:
+    """Check whether LiveKit Server RoomService RPC responds cleanly."""
+    lk_client = lk_api.LiveKitAPI(
+        url=_livekit_http_url(),
+        api_key=settings.livekit_api_key,
+        api_secret=settings.livekit_api_secret,
+    )
+    try:
+        await asyncio.wait_for(
+            lk_client.room.list_rooms(lk_api.ListRoomsRequest()),
+            timeout=2.0,
+        )
+        return "healthy"
+    except Exception:
+        return "unavailable"
+    finally:
+        await lk_client.aclose()
+
+
+async def delete_livekit_room(room_name: str) -> None:
+    """Best-effort close of a LiveKit room when a meeting is ended or cancelled."""
+    lk_client = lk_api.LiveKitAPI(
+        url=_livekit_http_url(),
+        api_key=settings.livekit_api_key,
+        api_secret=settings.livekit_api_secret,
+    )
+    try:
+        await asyncio.wait_for(
+            lk_client.room.delete_room(lk_api.DeleteRoomRequest(room=room_name)),
+            timeout=3.0,
+        )
+    except Exception as exc:
+        logger.info("LiveKit delete_room skipped/unavailable for %s: %s", room_name, exc)
+    finally:
+        await lk_client.aclose()
+
+
+async def remove_livekit_participant(room_name: str, identity: str) -> None:
+    """Best-effort disconnect of a participant from a LiveKit room."""
+    lk_client = lk_api.LiveKitAPI(
+        url=_livekit_http_url(),
+        api_key=settings.livekit_api_key,
+        api_secret=settings.livekit_api_secret,
+    )
+    try:
+        await asyncio.wait_for(
+            lk_client.room.remove_participant(
+                lk_api.RoomParticipantIdentity(room=room_name, identity=identity)
+            ),
+            timeout=3.0,
+        )
+    except Exception as exc:
+        logger.info("LiveKit remove_participant skipped/unavailable: %s", exc)
+    finally:
+        await lk_client.aclose()
+
+
+async def mute_livekit_participant_audio(room_name: str, identity: str, muted: bool = True) -> None:
+    """Best-effort host mute of a participant's published audio tracks."""
+    lk_client = lk_api.LiveKitAPI(
+        url=_livekit_http_url(),
+        api_key=settings.livekit_api_key,
+        api_secret=settings.livekit_api_secret,
+    )
+    try:
+        info = await asyncio.wait_for(
+            lk_client.room.get_participant(
+                lk_api.RoomParticipantIdentity(room=room_name, identity=identity)
+            ),
+            timeout=3.0,
+        )
+        for track in info.tracks:
+            if track.type == lk_api.TrackType.AUDIO:
+                await asyncio.wait_for(
+                    lk_client.room.mute_published_track(
+                        lk_api.MuteRoomTrackRequest(
+                            room=room_name,
+                            identity=identity,
+                            track_sid=track.sid,
+                            muted=muted,
+                        )
+                    ),
+                    timeout=3.0,
+                )
+    except Exception as exc:
+        logger.info("LiveKit mute_participant skipped/unavailable: %s", exc)
+    finally:
+        await lk_client.aclose()

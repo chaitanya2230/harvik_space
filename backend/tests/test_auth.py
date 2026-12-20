@@ -8,17 +8,14 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.database import Base, User, Role
 from app.auth import (
+    authenticate_user_credentials,
     create_access_token,
     verify_token,
-    authenticate_user_credentials,
-    get_current_active_user,
-    get_current_admin_user,
 )
-from app.schemas import UserCreate, UserUpdate, UserPasswordChange, UserRoleUpdate
+from app.database import Base, User
+from app.schemas import UserCreate, UserPasswordChange, UserRoleUpdate, UserUpdate
 from app.services import user_service
-
 
 # Use in-memory SQLite for testing
 TEST_DATABASE_URL = "sqlite:///:memory:"
@@ -89,10 +86,10 @@ def test_password_hashing_and_verification(test_user):
     """Verify that passwords are hashed with Argon2id and verification works."""
     from argon2 import PasswordHasher
     hasher = PasswordHasher()
-    
+
     # Verify correct password
     assert hasher.verify(test_user.hashed_password, "TestPass123!") is True
-    
+
     # Verify wrong password raises exception (argon2 behavior)
     with pytest.raises(Exception):
         hasher.verify(test_user.hashed_password, "WrongPass123!")
@@ -135,7 +132,7 @@ def test_create_and_verify_access_token(test_user):
     token = create_access_token(data={"sub": str(test_user.id)})
     assert token is not None
     assert isinstance(token, str)
-    
+
     payload = verify_token(token)
     assert payload is not None
     assert payload["sub"] == str(test_user.id)
@@ -231,13 +228,13 @@ def test_change_password(db_session, test_user):
         new_password="NewPass456!",
     )
     user_service.change_user_password(db_session, test_user, password_data)
-    
+
     # Verify new password works
     from argon2 import PasswordHasher
     hasher = PasswordHasher()
     db_session.refresh(test_user)
     assert hasher.verify(test_user.hashed_password, "NewPass456!") is True
-    
+
     # Verify old password no longer works (raises exception on mismatch)
     with pytest.raises(Exception):
         hasher.verify(test_user.hashed_password, "TestPass123!")
@@ -260,7 +257,7 @@ def test_update_user_active_status(db_session, test_user):
     user = user_service.update_user_active_status(db_session, test_user.id, False)
     assert user is not None
     assert user.is_active is False
-    
+
     # Reactivate
     user = user_service.update_user_active_status(db_session, test_user.id, True)
     assert user is not None

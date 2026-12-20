@@ -1,117 +1,103 @@
 /** Profile page for harvik_space. */
 
-import React, { useState, useEffect } from "react"
-import axios from "axios"
-import { Alert, Button, Form, Input, Label, Spinner, FormField } from "@/components/ui"
-import { useNavigate } from "react-router-dom"
+import React, { useEffect, useState } from "react"
+import { useDispatch } from "react-redux"
+
+import { Alert, Button, Input, Label } from "@/components/ui"
+import { apiClient, extractApiError, UserProfile } from "@/lib/api"
+import { setUser as setReduxUser } from "@/redux/authSlice"
 
 function ProfilePage() {
-  const [user, setUser] = useState({
-    fullName: "",
-    email: "",
-    role: "EMPLOYEE",
-  })
+  const dispatch = useDispatch()
+  const [profile, setProfile] = useState<UserProfile | null>(null)
+  const [fullName, setFullName] = useState("")
   const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const navigate = useNavigate()
+  const [success, setSuccess] = useState<string | null>(null)
 
   useEffect(() => {
-    const token = localStorage.getItem("access_token")
-    if (!token) {
-      navigate("/login")
-      return
-    }
-
-    axios
-      .get("/api/user/profile", {
-        headers: { Authorization: `Bearer ${token}` },
-      })
+    let active = true
+    apiClient
+      .get<UserProfile>("/api/user/profile")
       .then((response) => {
-        setUser(response.data)
+        if (!active) return
+        setProfile(response.data)
+        setFullName(response.data.full_name)
         setLoading(false)
       })
       .catch((err) => {
-        setError("Failed to load profile")
+        if (!active) return
+        setError(extractApiError(err, "Failed to load profile"))
         setLoading(false)
-        navigate("/login")
       })
-  }, [navigate])
+    return () => {
+      active = false
+    }
+  }, [])
 
   const handleUpdate = async (e: React.FormEvent) => {
     e.preventDefault()
-    setLoading(true)
+    if (!fullName.trim()) return
+    setSaving(true)
     setError(null)
+    setSuccess(null)
 
     try {
-      const response = await axios.put("/api/user/profile", user, {
-        headers: { Authorization: `Bearer ${localStorage.getItem("access_token")}` },
+      const response = await apiClient.put<UserProfile>("/api/user/profile", {
+        full_name: fullName.trim(),
       })
-      setUser(response.data)
-      setLoading(false)
-    } catch (err: any) {
-      setError("Failed to update profile")
-      setLoading(false)
+      setProfile(response.data)
+      setFullName(response.data.full_name)
+      dispatch(setReduxUser(response.data))
+      setSuccess("Profile updated successfully.")
+    } catch (err) {
+      setError(extractApiError(err, "Failed to update profile"))
+    } finally {
+      setSaving(false)
     }
   }
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-100 flex items-center justify-center p-4">
-        <Spinner />
-      </div>
-    )
-  }
-
-  if (error) {
-    return (
-      <div className="mb-4 p-3 rounded bg-red-100 text-red-800">
-        <strong>{error}</strong>
+      <div className="flex items-center justify-center py-16">
+        <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
       </div>
     )
   }
 
   return (
-    <div className="min-h-screen bg-gray-100 flex items-center justify-center p-4">
-      <div className="bg-white p-8 rounded-lg shadow-xl max-w-md w-full">
-        <h2 className="text-2xl font-bold text-center mb-6">My Profile</h2>
+    <div className="max-w-lg mx-auto bg-white p-6 rounded-lg border border-gray-200 shadow-sm space-y-5">
+      <h1 className="text-2xl font-bold text-gray-900">My Profile</h1>
 
-        {error && (
-          <div className="mb-4 p-3 rounded bg-red-100 text-red-800">
-            <strong>{error}</strong>
-          </div>
-        )}
+      {error && <Alert variant="destructive">{error}</Alert>}
+      {success && <Alert variant="success">{success}</Alert>}
 
-        <Form onSubmit={handleUpdate} noValidate>
-          <FormField>
-            <Label>Full Name</Label>
-            <Input
-              value={user.fullName}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setUser({ ...user, fullName: e.target.value })}
-              required
-            />
-          </FormField>
+      <form onSubmit={handleUpdate} className="space-y-4">
+        <div>
+          <Label htmlFor="profile-name">Full Name</Label>
+          <Input
+            id="profile-name"
+            value={fullName}
+            onChange={(e) => setFullName(e.target.value)}
+            required
+          />
+        </div>
 
-          <FormField>
-            <Label>Email</Label>
-            <Input
-              value={user.email}
-              disabled
-            />
-          </FormField>
+        <div>
+          <Label htmlFor="profile-email">Email</Label>
+          <Input id="profile-email" value={profile?.email || ""} disabled />
+        </div>
 
-          <FormField>
-            <Label>Role</Label>
-            <Input
-              value={user.role}
-              disabled
-            />
-          </FormField>
+        <div>
+          <Label htmlFor="profile-role">Role</Label>
+          <Input id="profile-role" value={profile?.role || ""} disabled />
+        </div>
 
-          <Button type="submit" className="w-full mt-4">
-            Update Profile
-          </Button>
-        </Form>
-      </div>
+        <Button type="submit" disabled={saving} className="w-full">
+          {saving ? "Saving..." : "Update Profile"}
+        </Button>
+      </form>
     </div>
   )
 }

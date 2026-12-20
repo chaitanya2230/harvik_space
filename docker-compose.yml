@@ -1,18 +1,15 @@
-version: "3.9"
-
 services:
-  # Frontend - React + Vite + Tailwind
+  # Frontend - React + Vite + Nginx SPA & reverse proxy
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-}
+        VITE_WS_URL: ${VITE_WS_URL:-}
+        VITE_LIVEKIT_URL: ${VITE_LIVEKIT_URL:-ws://localhost:7880}
     ports:
       - "3000:80"
-    environment:
-      - NODE_ENV=development
-    volumes:
-      - ./frontend/src:/app/src:ro
-      - /app/node_modules
     depends_on:
       backend:
         condition: service_healthy
@@ -20,7 +17,7 @@ services:
       - harvik_space_net
     restart: unless-stopped
 
-  # Backend - FastAPI
+  # Backend - FastAPI + WebSockets + LiveKit token issuer
   backend:
     build:
       context: ./backend
@@ -28,20 +25,39 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - NODE_ENV=development
+      - ENVIRONMENT=${ENVIRONMENT:-development}
+      - DEBUG=${DEBUG:-false}
+      - SECRET_KEY=${SECRET_KEY:-dev-only-secret-key-change-me-32-chars-min}
+      - ALGORITHM=${ALGORITHM:-HS256}
+      - ACCESS_TOKEN_EXPIRE_MINUTES=${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
       - POSTGRES_DB=${POSTGRES_DB}
       - POSTGRES_USER=${POSTGRES_USER}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
       - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
       - REDIS_HOST=redis
       - REDIS_PORT=6379
-      - REDIS_PASSWORD=${REDIS_PASSWORD}
-      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
+      - LIVEKIT_URL=${LIVEKIT_URL:-ws://livekit:7880}
+      - LIVEKIT_PUBLIC_URL=${LIVEKIT_PUBLIC_URL:-ws://localhost:7880}
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:-devkey}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:-devsecret_minimum_32_characters_long_change_me}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      - STORAGE_TYPE=${STORAGE_TYPE:-local}
+      - STORAGE_PATH=/app/storage
+      - MAX_FILE_SIZE_MB=${MAX_FILE_SIZE_MB:-25}
+      - ALLOWED_FILE_EXTENSIONS=${ALLOWED_FILE_EXTENSIONS:-.pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg,.txt,.csv}
+      - RATE_LIMIT_LOGIN_MAX=${RATE_LIMIT_LOGIN_MAX:-10}
+      - RATE_LIMIT_LOGIN_IP_MAX=${RATE_LIMIT_LOGIN_IP_MAX:-200}
+    volumes:
+      - backend_storage:/app/storage
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      livekit:
+        condition: service_started
     networks:
       - harvik_space_net
     restart: unless-stopped
@@ -50,7 +66,23 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 10s
+      start_period: 15s
+
+  # LiveKit Open Source WebRTC SFU
+  livekit:
+    image: livekit/livekit-server:v1.14.1
+    command: ["--config", "/etc/livekit.yaml"]
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:-devkey}: ${LIVEKIT_API_SECRET:-devsecret_minimum_32_characters_long_change_me}"
+    volumes:
+      - ./livekit/livekit.yaml:/etc/livekit.yaml:ro
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "7882:7882/udp"
+    networks:
+      - harvik_space_net
+    restart: unless-stopped
 
   # PostgreSQL
   postgres:
@@ -75,13 +107,15 @@ services:
   # Redis
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    command: ["sh", "-c", "if [ -n \"$$REDIS_PASSWORD\" ]; then exec redis-server --requirepass \"$$REDIS_PASSWORD\" --save \"\" --appendonly no; else exec redis-server --save \"\" --appendonly no; fi"]
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-}
     volumes:
       - redis_data:/data
     ports:
       - "6379:6379"
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "sh", "-c", "if [ -n \"$$REDIS_PASSWORD\" ]; then redis-cli -a \"$$REDIS_PASSWORD\" ping; else redis-cli ping; fi"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -96,3 +130,4 @@ networks:
 volumes:
   postgres_data:
   redis_data:
+  backend_storage:

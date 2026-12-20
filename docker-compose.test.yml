@@ -1,0 +1,47 @@
+services:
+  postgres_test:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: ${TEST_POSTGRES_DB:-harvik_space_test}
+      POSTGRES_USER: ${TEST_POSTGRES_USER:-harvik_test_user}
+      POSTGRES_PASSWORD: ${TEST_POSTGRES_PASSWORD:?TEST_POSTGRES_PASSWORD must be set in .env.test}
+    ports:
+      - "5434:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${TEST_POSTGRES_USER:-harvik_test_user} -d ${TEST_POSTGRES_DB:-harvik_space_test}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - harvik_test_net
+
+  redis_test:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--requirepass", "${TEST_REDIS_PASSWORD:?TEST_REDIS_PASSWORD must be set in .env.test}"]
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${TEST_REDIS_PASSWORD}", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - harvik_test_net
+
+  livekit_test:
+    image: livekit/livekit-server:latest
+    command: ["--config", "/etc/livekit.yaml", "--node-ip", "127.0.0.1"]
+    environment:
+      LIVEKIT_KEYS: "${TEST_LIVEKIT_API_KEY:?TEST_LIVEKIT_API_KEY must be set in .env.test}: ${TEST_LIVEKIT_API_SECRET:?TEST_LIVEKIT_API_SECRET must be set in .env.test}"
+    volumes:
+      - ./livekit/livekit.yaml:/etc/livekit.yaml:ro
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "7882:7882/udp"
+    networks:
+      - harvik_test_net
+
+networks:
+  harvik_test_net:
+    driver: bridge
