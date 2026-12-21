@@ -1,5 +1,8 @@
-# Automatic Let's Encrypt HTTPS/WSS reverse proxy for harvik_space (Apache-2.0, ₹0)
-# Requires DNS A/AAAA record for {$HARVIK_DOMAIN} pointing to this host.
+# Automatic HTTPS/WSS or temporary address reverse proxy for harvik_space (Apache-2.0, ₹0)
+# Single-host mode driven 100% by HARVIK_DOMAIN environment variable:
+#   - Temporary HTTPS (recommended for WebRTC mic/cam): HARVIK_DOMAIN=<vm-ip-with-hyphens>.sslip.io
+#   - Temporary HTTP bare-IP (browser blocks mic/cam):    HARVIK_DOMAIN=:80
+#   - Future company domain:                            HARVIK_DOMAIN=app.company.com (or meet.company.com)
 
 {$HARVIK_DOMAIN} {
     encode zstd gzip
@@ -26,3 +29,19 @@
         reverse_proxy frontend:80
     }
 }
+
+# Optional future split-subdomain template (uncomment ONLY if company policy later requires separating
+# app.company.com, api.company.com, and meet.company.com onto distinct subdomains):
+#
+# app.company.com {
+#     encode zstd gzip
+#     reverse_proxy frontend:80
+# }
+# api.company.com {
+#     encode zstd gzip
+#     reverse_proxy backend:8000
+# }
+# meet.company.com {
+#     encode zstd gzip
+#     reverse_proxy livekit:7880
+# }

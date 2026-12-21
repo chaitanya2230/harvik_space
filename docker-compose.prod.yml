@@ -1,8 +1,15 @@
-# Production Docker Compose override for strict ₹0 self-hosted Linux deployment.
+# Production Docker Compose override for strict ₹0 Oracle Cloud Always Free / self-hosted Linux deployment.
+# Single-origin reverse proxy via Caddy serving Vite/Nginx frontend, FastAPI backend/WS, and LiveKit SFU.
 # Usage:
-#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
-# Optional TURN relay profile (for restrictive corporate NATs):
-#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile turn up -d --build
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env up -d --build
+# Optional TURN relay profile (for restrictive corporate NATs; copy deploy/coturn.conf.example -> deploy/coturn.conf first):
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml --env-file .env --profile turn up -d --build
+
+x-prod-logging: &prod-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   caddy:
@@ -25,9 +32,16 @@ services:
     networks:
       - harvik_space_net
     restart: unless-stopped
+    logging: *prod-logging
 
   frontend:
+    build:
+      args:
+        VITE_API_URL: ${VITE_API_URL:-}
+        VITE_WS_URL: ${VITE_WS_URL:-}
+        VITE_LIVEKIT_URL: ${VITE_LIVEKIT_URL:-wss://${HARVIK_DOMAIN}/livekit}
     ports: !reset []
+    logging: *prod-logging
 
   backend:
     ports: !reset []
@@ -35,24 +49,38 @@ services:
       - ENVIRONMENT=production
       - DEBUG=false
       - SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set in production .env}
+      - LIVEKIT_PUBLIC_URL=${LIVEKIT_PUBLIC_URL:-wss://${HARVIK_DOMAIN}/livekit}
+      - CORS_ORIGINS=${CORS_ORIGINS:-https://${HARVIK_DOMAIN}}
       - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:?LIVEKIT_API_KEY must be set in production .env}
       - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET must be set in production .env}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in production .env}
       - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD must be set in production .env}
+    logging: *prod-logging
+
+  livekit:
+    ports: !override
+      - "7881:7881"
+      - "7882:7882/udp"
+    volumes: !override
+      - ./livekit/livekit.prod.yaml:/etc/livekit.yaml:ro
+    logging: *prod-logging
 
   postgres:
     ports: !reset []
+    logging: *prod-logging
 
   redis:
     ports: !reset []
+    logging: *prod-logging
 
   coturn:
     image: coturn/coturn:4.6-alpine
     profiles: ["turn"]
     network_mode: host
     volumes:
-      - ./deploy/coturn.conf.example:/etc/coturn/turnserver.conf:ro
+      - ./deploy/coturn.conf:/etc/coturn/turnserver.conf:ro
     restart: unless-stopped
+    logging: *prod-logging
 
 volumes:
   caddy_data:
