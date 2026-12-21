@@ -2,6 +2,22 @@
 
 This is the main entry point for all harvik_space technical documentation.
 
+## Zero-Cost Cloud Operations Runbooks (`docs/operations/` — Oracle Cloud Always Free VM, Single-Origin)
+
+| Document | Description | Status |
+|----------|-------------|--------|
+| [DEPLOYMENT_ARCHITECTURE.md](./operations/DEPLOYMENT_ARCHITECTURE.md) | Option 1 ₹0 topology: Caddy + Nginx/Vite + FastAPI + Postgres + Redis + LiveKit on OCI VM | Current |
+| [DEPLOYMENT_GUIDE.md](./operations/DEPLOYMENT_GUIDE.md) | Step-by-step OCI VM Docker Compose (`docker-compose.prod.yml`) deployment & rollback runbook | Current |
+| [PRODUCTION_ENVIRONMENT.md](./operations/PRODUCTION_ENVIRONMENT.md) | Single-origin `.env` variables, same-origin `VITE_*` & `LIVEKIT_PUBLIC_URL` guards | Current |
+| [DNS_AND_DOMAIN_SETUP.md](./operations/DNS_AND_DOMAIN_SETUP.md) | Temporary address mode (zero DNS changes now) & deferred company DNS checklist | Current |
+| [DOMAIN_MIGRATION_GUIDE.md](./operations/DOMAIN_MIGRATION_GUIDE.md) | Temporary VM address tradeoffs (HTTP IP vs `sslip.io`) & future migration to company domains | Current |
+| [SECURITY_CHECKLIST.md](./operations/SECURITY_CHECKLIST.md) | Verified dependency/secret/header hardening + pre-cutover gates | Current |
+| [BACKUP_AND_RECOVERY.md](./operations/BACKUP_AND_RECOVERY.md) | Off-VM `scp` backup schedule, volume archiving, non-destructive restore drill | Current |
+| [PRODUCTION_TEST_REPORT.md](./operations/PRODUCTION_TEST_REPORT.md) | Observed local/Docker readiness results vs. cloud tests marked BLOCKED | Current |
+| [FREE_TIER_LIMITATIONS.md](./operations/FREE_TIER_LIMITATIONS.md) | Verified OCI Always Free limits, Vercel Hobby commercial restriction, meeting caps | Current |
+| [FUTURE_SCALING_AND_SPENDING.md](./operations/FUTURE_SCALING_AND_SPENDING.md) | ₹0 baseline vs. future scaling thresholds & dated spending register | Current |
+| [TROUBLESHOOTING.md](./operations/TROUBLESHOOTING.md) | OCI capacity, LiveKit UDP/NAT, Caddy TLS, startup secret guard & idle policy | Current |
+
 ## Production Deployment & Operations Handbook (`docs/handbook/` — Current)
 
 | Document | Description | Status |
