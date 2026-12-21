@@ -96,7 +96,7 @@ async def check_livekit_health() -> str:
         await lk_client.aclose()
 
 
-async def delete_livekit_room(room_name: str) -> None:
+async def delete_livekit_room(room_name: str) -> bool:
     """Best-effort close of a LiveKit room when a meeting is ended or cancelled."""
     lk_client = lk_api.LiveKitAPI(
         url=_livekit_http_url(),
@@ -108,13 +108,20 @@ async def delete_livekit_room(room_name: str) -> None:
             lk_client.room.delete_room(lk_api.DeleteRoomRequest(room=room_name)),
             timeout=3.0,
         )
+        return True
+    except lk_api.TwirpError as exc:
+        if exc.code == "not_found":
+            return True
+        logger.warning("LiveKit delete_room error for %s: %s", room_name, exc.message)
+        return False
     except Exception as exc:
-        logger.info("LiveKit delete_room skipped/unavailable for %s: %s", room_name, exc)
+        logger.warning("LiveKit delete_room unavailable for %s: %s", room_name, type(exc).__name__)
+        return False
     finally:
         await lk_client.aclose()
 
 
-async def remove_livekit_participant(room_name: str, identity: str) -> None:
+async def remove_livekit_participant(room_name: str, identity: str) -> bool:
     """Best-effort disconnect of a participant from a LiveKit room."""
     lk_client = lk_api.LiveKitAPI(
         url=_livekit_http_url(),
@@ -128,14 +135,33 @@ async def remove_livekit_participant(room_name: str, identity: str) -> None:
             ),
             timeout=3.0,
         )
+        return True
+    except lk_api.TwirpError as exc:
+        if exc.code == "not_found":
+            return True
+        logger.warning(
+            "LiveKit remove_participant error for %s/%s: %s",
+            room_name,
+            identity,
+            exc.message,
+        )
+        return False
     except Exception as exc:
-        logger.info("LiveKit remove_participant skipped/unavailable: %s", exc)
+        logger.warning(
+            "LiveKit remove_participant unavailable for %s/%s: %s",
+            room_name,
+            identity,
+            type(exc).__name__,
+        )
+        return False
     finally:
         await lk_client.aclose()
 
 
 async def mute_livekit_participant_audio(room_name: str, identity: str, muted: bool = True) -> None:
-    """Best-effort host mute of a participant's published audio tracks."""
+    """Mute or unmute a participant's published audio tracks in LiveKit."""
+    from fastapi import HTTPException, status
+
     lk_client = lk_api.LiveKitAPI(
         url=_livekit_http_url(),
         api_key=settings.livekit_api_key,
@@ -148,20 +174,47 @@ async def mute_livekit_participant_audio(room_name: str, identity: str, muted: b
             ),
             timeout=3.0,
         )
-        for track in info.tracks:
-            if track.type == lk_api.TrackType.AUDIO:
-                await asyncio.wait_for(
-                    lk_client.room.mute_published_track(
-                        lk_api.MuteRoomTrackRequest(
-                            room=room_name,
-                            identity=identity,
-                            track_sid=track.sid,
-                            muted=muted,
-                        )
-                    ),
-                    timeout=3.0,
-                )
+        audio_tracks = [track for track in info.tracks if track.type == lk_api.TrackType.AUDIO]
+        if not audio_tracks:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Participant has no published audio track",
+            )
+        for track in audio_tracks:
+            await asyncio.wait_for(
+                lk_client.room.mute_published_track(
+                    lk_api.MuteRoomTrackRequest(
+                        room=room_name,
+                        identity=identity,
+                        track_sid=track.sid,
+                        muted=muted,
+                    )
+                ),
+                timeout=3.0,
+            )
+    except HTTPException:
+        raise
+    except lk_api.TwirpError as exc:
+        if exc.code == "not_found":
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Participant is not currently connected to the LiveKit room",
+            )
+        logger.warning("LiveKit mute error for %s/%s: %s", room_name, identity, exc.message)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="LiveKit server error while updating participant mute state",
+        )
     except Exception as exc:
-        logger.info("LiveKit mute_participant skipped/unavailable: %s", exc)
+        logger.warning(
+            "LiveKit mute unavailable for %s/%s: %s",
+            room_name,
+            identity,
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="LiveKit server unavailable while updating participant mute state",
+        )
     finally:
         await lk_client.aclose()

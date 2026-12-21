@@ -199,19 +199,34 @@ class S3StorageAdapter(StorageAdapter):
         import boto3
         from botocore.config import Config
 
-        self.endpoint = endpoint
-        self.bucket = bucket
-        self.region = region
+        normalized_bucket = (bucket or "").strip()
+        normalized_ak = (access_key or "").strip()
+        normalized_sk = (secret_key or "").strip()
+        if not normalized_bucket or not normalized_ak or not normalized_sk:
+            raise ValueError(
+                "S3 storage requires S3_BUCKET, S3_ACCESS_KEY, and S3_SECRET_KEY"
+            )
+
+        normalized_endpoint = (endpoint or "").strip() or None
+        normalized_region = (region or "").strip() or None
+
+        self.endpoint = normalized_endpoint
+        self.bucket = normalized_bucket
+        self.region = normalized_region
+        cfg_kwargs: dict = {
+            "retries": {"max_attempts": 3},
+            "signature_version": "s3v4",
+        }
+        if normalized_endpoint:
+            cfg_kwargs["s3"] = {"addressing_style": "path"}
+
         self.s3_client = boto3.client(
             "s3",
-            endpoint_url=endpoint,
-            aws_access_key_id=access_key,
-            aws_secret_access_key=secret_key,
-            region_name=region,
-            config=Config(
-                retries={"max_attempts": 3},
-                signature_version="s3v4",
-            ),
+            endpoint_url=normalized_endpoint,
+            aws_access_key_id=normalized_ak,
+            aws_secret_access_key=normalized_sk,
+            region_name=normalized_region,
+            config=Config(**cfg_kwargs),
         )
 
     async def upload_file(
@@ -220,14 +235,18 @@ class S3StorageAdapter(StorageAdapter):
         stored_filename: str,
         mime_type: str,
     ) -> str:
-        """Upload file data to S3-compatible storage."""
-        try:
+        """Upload file data to S3-compatible storage without blocking the event loop."""
+
+        def _put_sync() -> None:
             self.s3_client.put_object(
                 Bucket=self.bucket,
                 Key=stored_filename,
                 Body=file_data,
                 ContentType=mime_type,
             )
+
+        try:
+            await asyncio.to_thread(_put_sync)
         except Exception as e:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -236,13 +255,29 @@ class S3StorageAdapter(StorageAdapter):
         return stored_filename
 
     async def download_file(self, stored_filename: str) -> Tuple[bytes, str]:
-        """Download file data from S3-compatible storage."""
-        try:
+        """Download file data from S3-compatible storage without blocking the event loop."""
+        from botocore.exceptions import ClientError
+
+        def _get_sync() -> Tuple[bytes, str]:
             response = self.s3_client.get_object(Bucket=self.bucket, Key=stored_filename)
-            file_data = response["Body"].read()
-            mime_type = response.get("ContentType", "application/octet-stream")
-        except self.s3_client.exceptions.NoSuchKey:
-            raise FileNotFoundError(f"File not found: {stored_filename}")
+            body = response["Body"]
+            try:
+                data = body.read()
+            finally:
+                body.close()
+            ctype = response.get("ContentType", "application/octet-stream")
+            return data, ctype
+
+        try:
+            file_data, mime_type = await asyncio.to_thread(_get_sync)
+        except ClientError as e:
+            code = str(e.response.get("Error", {}).get("Code", ""))
+            if code in ("NoSuchKey", "404", "NotFound"):
+                raise FileNotFoundError(f"File not found: {stored_filename}")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to read file: {str(e)}",
+            )
         except Exception as e:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -251,19 +286,31 @@ class S3StorageAdapter(StorageAdapter):
         return file_data, mime_type
 
     async def delete_file(self, stored_filename: str) -> bool:
-        """Delete a file from S3-compatible storage."""
-        try:
+        """Delete a file from S3-compatible storage without blocking the event loop."""
+
+        def _del_sync() -> None:
             self.s3_client.delete_object(Bucket=self.bucket, Key=stored_filename)
+
+        try:
+            await asyncio.to_thread(_del_sync)
             return True
         except Exception:
             return False
 
     async def file_exists(self, stored_filename: str) -> bool:
-        """Check if a file exists in S3-compatible storage."""
-        try:
+        """Check if a file exists in S3-compatible storage without blocking the event loop."""
+        from botocore.exceptions import ClientError
+
+        def _head_sync() -> None:
             self.s3_client.head_object(Bucket=self.bucket, Key=stored_filename)
+
+        try:
+            await asyncio.to_thread(_head_sync)
             return True
-        except self.s3_client.exceptions.NoSuchKey:
+        except ClientError as e:
+            code = str(e.response.get("Error", {}).get("Code", ""))
+            if code in ("NoSuchKey", "404", "NotFound"):
+                return False
             return False
         except Exception:
             return False

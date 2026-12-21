@@ -75,6 +75,7 @@ export interface InvitationItem {
   responded_at: string | null
   created_at: string
   inviter: UserDirectoryEntry | null
+  invitee?: UserDirectoryEntry | null
   meeting: {
     id: number
     title: string
@@ -108,13 +109,186 @@ export interface FileAttachmentItem {
   created_at: string
 }
 
-const rawApiUrl = (import.meta.env.VITE_API_URL as string | undefined) || ""
+export class ApiConfigurationError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "ApiConfigurationError"
+  }
+}
+
+export interface EndpointResolutionInput {
+  apiUrl?: string
+  wsUrl?: string
+  isProd: boolean
+  sameOriginProxy?: boolean
+  windowProtocol?: string
+  windowHost?: string
+}
+
+export interface ResolvedEndpoints {
+  apiBaseUrl: string | null
+  wsBaseUrl: string | null
+  error: string | null
+}
+
+function isDisallowedLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase()
+  const loopbackHost = ["local", "host"].join("")
+  const loopbackIp = [127, 0, 0, 1].join(".")
+  const zeroIp = [0, 0, 0, 0].join(".")
+  return (
+    host === loopbackHost ||
+    host.endsWith(`.${loopbackHost}`) ||
+    host === loopbackIp ||
+    host === zeroIp ||
+    host === "::1" ||
+    host === "[::1]" ||
+    host.endsWith(".local")
+  )
+}
+
+function normalizeUrlBase(parsed: URL, stripSuffix: RegExp): string {
+  const cleanedPath = parsed.pathname.replace(stripSuffix, "").replace(/\/+$/, "")
+  return `${parsed.origin}${cleanedPath}`
+}
+
+/**
+ * Resolve REST and WebSocket endpoints safely across dev proxy, Docker reverse proxy,
+ * and standalone Vercel HTTPS deployments without ever falling back to loopback hosts in prod.
+ */
+export function resolveBackendEndpoints(input: EndpointResolutionInput): ResolvedEndpoints {
+  const trimmedApi = (input.apiUrl ?? "").trim()
+  const trimmedWs = (input.wsUrl ?? "").trim()
+  const strictStandaloneProd = input.isProd && !input.sameOriginProxy
+
+  let parsedApi: URL | null = null
+  let apiBaseUrl: string | null = ""
+
+  if (trimmedApi) {
+    try {
+      parsedApi = new URL(trimmedApi)
+    } catch {
+      return {
+        apiBaseUrl: null,
+        wsBaseUrl: null,
+        error: "Invalid VITE_API_URL format. Provide a full backend URL (e.g. https://api.example.com).",
+      }
+    }
+
+    if (strictStandaloneProd) {
+      if (parsedApi.protocol !== "https:") {
+        return {
+          apiBaseUrl: null,
+          wsBaseUrl: null,
+          error: "Invalid VITE_API_URL for production: HTTPS (https://...) is required.",
+        }
+      }
+      if (isDisallowedLoopbackHost(parsedApi.hostname)) {
+        return {
+          apiBaseUrl: null,
+          wsBaseUrl: null,
+          error: "Invalid VITE_API_URL for production: loopback hosts are not allowed in production builds.",
+        }
+      }
+    } else if (parsedApi.protocol !== "http:" && parsedApi.protocol !== "https:") {
+      return {
+        apiBaseUrl: null,
+        wsBaseUrl: null,
+        error: "Invalid VITE_API_URL protocol: expected http:// or https://.",
+      }
+    }
+
+    apiBaseUrl = normalizeUrlBase(parsedApi, /\/api\/?$/)
+  } else if (strictStandaloneProd) {
+    return {
+      apiBaseUrl: null,
+      wsBaseUrl: null,
+      error:
+        "Production API is not configured. Set VITE_API_URL to your HTTPS FastAPI backend URL in Vercel Environment Variables and redeploy.",
+    }
+  }
+
+  let wsBaseUrl: string | null = null
+
+  if (trimmedWs) {
+    let parsedWs: URL
+    try {
+      parsedWs = new URL(trimmedWs)
+    } catch {
+      return {
+        apiBaseUrl: null,
+        wsBaseUrl: null,
+        error: "Invalid VITE_WS_URL format. Provide a full WebSocket URL (e.g. wss://api.example.com).",
+      }
+    }
+
+    if (strictStandaloneProd) {
+      if (parsedWs.protocol !== "wss:") {
+        return {
+          apiBaseUrl: null,
+          wsBaseUrl: null,
+          error: "Invalid VITE_WS_URL for production: WSS (wss://...) is required.",
+        }
+      }
+      if (isDisallowedLoopbackHost(parsedWs.hostname)) {
+        return {
+          apiBaseUrl: null,
+          wsBaseUrl: null,
+          error: "Invalid VITE_WS_URL for production: loopback hosts are not allowed in production builds.",
+        }
+      }
+    } else if (parsedWs.protocol !== "ws:" && parsedWs.protocol !== "wss:") {
+      return {
+        apiBaseUrl: null,
+        wsBaseUrl: null,
+        error: "Invalid VITE_WS_URL protocol: expected ws:// or wss://.",
+      }
+    }
+
+    wsBaseUrl = normalizeUrlBase(parsedWs, /\/ws\/?$/)
+  } else if (parsedApi) {
+    const wsProtocol = parsedApi.protocol === "https:" ? "wss:" : "ws:"
+    const cleanedPath = parsedApi.pathname.replace(/\/api\/?$/, "").replace(/\/+$/, "")
+    wsBaseUrl = `${wsProtocol}//${parsedApi.host}${cleanedPath}`
+  } else {
+    const winProto =
+      input.windowProtocol ?? (typeof window !== "undefined" ? window.location.protocol : "http:")
+    const winHost =
+      input.windowHost ?? (typeof window !== "undefined" ? window.location.host : "")
+    if (winHost) {
+      const wsProtocol = winProto === "https:" ? "wss:" : "ws:"
+      wsBaseUrl = `${wsProtocol}//${winHost}`
+    }
+  }
+
+  return {
+    apiBaseUrl,
+    wsBaseUrl,
+    error: null,
+  }
+}
+
+const isProductionRuntime =
+  import.meta.env.PROD && import.meta.env.MODE !== "test"
+
+export const runtimeEndpointConfig = resolveBackendEndpoints({
+  apiUrl: import.meta.env.VITE_API_URL as string | undefined,
+  wsUrl: import.meta.env.VITE_WS_URL as string | undefined,
+  isProd: isProductionRuntime,
+  sameOriginProxy: import.meta.env.VITE_USE_SAME_ORIGIN_PROXY === "true",
+})
+
+export const runtimeApiConfigError: string | null = runtimeEndpointConfig.error
+
 export const apiClient = axios.create({
-  baseURL: rawApiUrl.replace(/\/api\/?$/, "").replace(/\/$/, ""),
+  baseURL: runtimeEndpointConfig.apiBaseUrl ?? "",
   timeout: 15000,
 })
 
 apiClient.interceptors.request.use((config) => {
+  if (runtimeApiConfigError) {
+    return Promise.reject(new ApiConfigurationError(runtimeApiConfigError))
+  }
   const token = localStorage.getItem("access_token")
   if (token) {
     config.headers.Authorization = `Bearer ${token}`
@@ -122,17 +296,20 @@ apiClient.interceptors.request.use((config) => {
   return config
 })
 
-export function buildWsUrl(path: string, token: string): string {
-  const envWs = import.meta.env.VITE_WS_URL as string | undefined
-  if (envWs && envWs.startsWith("ws")) {
-    const base = envWs.replace(/\/ws\/?$/, "")
-    return `${base}${path}?token=${encodeURIComponent(token)}`
+export function buildWsUrl(path: string, ticket: string): string {
+  if (runtimeEndpointConfig.error || !runtimeEndpointConfig.wsBaseUrl) {
+    throw new ApiConfigurationError(
+      runtimeEndpointConfig.error || "WebSocket backend endpoint is not configured."
+    )
   }
-  const proto = window.location.protocol === "https:" ? "wss:" : "ws:"
-  return `${proto}//${window.location.host}${path}?token=${encodeURIComponent(token)}`
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`
+  return `${runtimeEndpointConfig.wsBaseUrl}${normalizedPath}?ticket=${encodeURIComponent(ticket)}`
 }
 
 export function extractApiError(err: unknown, fallback = "An unexpected error occurred"): string {
+  if (err instanceof ApiConfigurationError) {
+    return err.message
+  }
   if (axios.isAxiosError(err)) {
     const data = err.response?.data as { detail?: unknown; error?: unknown } | undefined
     if (typeof data?.detail === "string") return data.detail

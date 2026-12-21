@@ -11,11 +11,11 @@ export default defineConfig({
   base: '/',
   build: {
     outDir: 'dist',
-    sourcemap: true,
+    sourcemap: false,
     rollupOptions: {
       output: {
         manualChunks: {
-          livekit: ['livekit-client', '@livekit/components-react'],
+          livekit: ['livekit-client'],
           vendor: ['react', 'react-dom', 'react-router-dom', '@reduxjs/toolkit', 'react-redux', 'axios'],
         },
       },

@@ -7,7 +7,6 @@ from sqlalchemy.orm import Session
 
 from app.auth import get_current_active_user, get_db
 from app.database import ConversationParticipant, User
-from app.redis_client import publish_ws_event
 from app.schemas import MessageCreate, MessageResponse, MessageUpdate
 from app.services import conversation_service, message_service, notification_service
 from app.websocket import manager
@@ -25,7 +24,11 @@ async def _broadcast_chat_event(
     participant_ids = [
         p.user_id
         for p in db.query(ConversationParticipant.user_id)
-        .filter(ConversationParticipant.conversation_id == conversation_id)
+        .join(User, ConversationParticipant.user_id == User.id)
+        .filter(
+            ConversationParticipant.conversation_id == conversation_id,
+            User.is_active == True,  # noqa: E712
+        )
         .all()
     ]
     event_payload = {
@@ -34,7 +37,7 @@ async def _broadcast_chat_event(
         "message": payload_message,
     }
     await manager.broadcast_to_users(participant_ids, event_payload)
-    publish_ws_event(
+    manager.publish_cross_worker(
         {
             "kind": "users",
             "user_ids": participant_ids,

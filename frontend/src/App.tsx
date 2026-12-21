@@ -11,24 +11,28 @@ import {
 } from "react-router-dom"
 import { useDispatch, useSelector } from "react-redux"
 
-import Sidebar from "@/components/Sidebar"
-import Header from "@/components/Header"
-import { apiClient, UserProfile } from "@/lib/api"
+import AppHeader from "@/components/AppHeader"
+import AppSidebar from "@/components/AppSidebar"
+import { Alert, LoadingState } from "@/components/ui"
+import { apiClient, runtimeApiConfigError, UserProfile } from "@/lib/api"
+import { RealtimeProvider } from "@/lib/realtime"
 import { logout, setUser } from "@/redux/authSlice"
 import { RootState } from "@/redux/store"
 
-import LoginPage from "@/pages/LoginPage"
+import AdminDashboardPage from "@/pages/AdminDashboardPage"
+import AuditLogsPage from "@/pages/AuditLogsPage"
+import ChatPage from "@/pages/ChatPage"
 import DashboardPage from "@/pages/DashboardPage"
-import ProfilePage from "@/pages/ProfilePage"
-import UserManagementPage from "@/pages/UserManagementPage"
-import SettingsPage from "@/pages/SettingsPage"
-import MeetingsPage from "@/pages/MeetingsPage"
+import FilesPage from "@/pages/FilesPage"
+import InvitationsPage from "@/pages/InvitationsPage"
+import LoginPage from "@/pages/LoginPage"
 import MeetingLobbyPage from "@/pages/MeetingLobbyPage"
 import MeetingRoomPage from "@/pages/MeetingRoomPage"
-import ChatPage from "@/pages/ChatPage"
-import InvitationsPage from "@/pages/InvitationsPage"
+import MeetingsPage from "@/pages/MeetingsPage"
 import NotificationsPage from "@/pages/NotificationsPage"
-import AdminDashboardPage from "@/pages/AdminDashboardPage"
+import ProfilePage from "@/pages/ProfilePage"
+import SettingsPage from "@/pages/SettingsPage"
+import UserManagementPage from "@/pages/UserManagementPage"
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated } = useSelector((state: RootState) => state.auth)
@@ -42,10 +46,14 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 }
 
 function AdminRoute({ children }: { children: React.ReactNode }) {
-  const { user, isAuthenticated } = useSelector((state: RootState) => state.auth)
+  const { user, isAuthenticated, token } = useSelector((state: RootState) => state.auth)
 
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />
+  }
+
+  if (token && !user) {
+    return <LoadingState label="Verifying administrator permissions..." />
   }
 
   if (user && user.role !== "ADMIN") {
@@ -69,32 +77,62 @@ function AuthenticatedShell() {
   const dispatch = useDispatch()
   const { user } = useSelector((state: RootState) => state.auth)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("harvik_sidebar_collapsed") === "true"
+    } catch {
+      return false
+    }
+  })
   const location = useLocation()
+
+  const toggleSidebarCollapse = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem("harvik_sidebar_collapsed", String(next))
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next
+    })
+  }
 
   const isInActiveMeeting = /^\/meetings\/\d+$/.test(location.pathname)
 
-  if (isInActiveMeeting) {
-    return <Outlet />
-  }
-
   return (
-    <div className="min-h-screen bg-gray-50 flex flex-col">
-      <Header
-        user={user}
-        onLogout={() => dispatch(logout())}
-        onToggleMobileNav={() => setMobileNavOpen((prev) => !prev)}
-      />
-      <div className="flex flex-1 min-h-0">
-        <Sidebar
-          user={user}
-          mobileOpen={mobileNavOpen}
-          onCloseMobile={() => setMobileNavOpen(false)}
-        />
-        <main className="flex-1 p-4 md:p-6 overflow-x-hidden">
-          <Outlet />
-        </main>
-      </div>
-    </div>
+    <RealtimeProvider>
+      {isInActiveMeeting ? (
+        <Outlet />
+      ) : (
+        <div className="min-h-screen bg-background flex flex-col">
+          <div className="flex flex-1 min-h-0">
+            <AppSidebar
+              user={user}
+              collapsed={sidebarCollapsed}
+              onToggleCollapse={toggleSidebarCollapse}
+              mobileOpen={mobileNavOpen}
+              onCloseMobile={() => setMobileNavOpen(false)}
+            />
+            <div className="flex-1 flex flex-col min-w-0">
+              <AppHeader
+                user={user}
+                onLogout={() => dispatch(logout())}
+                onToggleMobileNav={() => setMobileNavOpen((prev) => !prev)}
+              />
+              <main className="flex-1 p-4 sm:p-6 overflow-x-hidden">
+                {runtimeApiConfigError && (
+                  <Alert variant="destructive" className="mb-4 max-w-6xl mx-auto">
+                    {runtimeApiConfigError}
+                  </Alert>
+                )}
+                <Outlet />
+              </main>
+            </div>
+          </div>
+        </div>
+      )}
+    </RealtimeProvider>
   )
 }
 
@@ -168,11 +206,20 @@ function App() {
           <Route path="chat" element={<ChatPage />} />
           <Route path="invitations" element={<InvitationsPage />} />
           <Route path="notifications" element={<NotificationsPage />} />
+          <Route path="files" element={<FilesPage />} />
           <Route
             path="user-management"
             element={
               <AdminRoute>
                 <UserManagementPage />
+              </AdminRoute>
+            }
+          />
+          <Route
+            path="audit-logs"
+            element={
+              <AdminRoute>
+                <AuditLogsPage />
               </AdminRoute>
             }
           />

@@ -38,6 +38,7 @@ _client_lock = threading.Lock()
 _memory_revoked_jti: dict[str, float] = {}
 _memory_user_revoked_before: dict[int, float] = {}
 _memory_rate_windows: dict[str, list[float]] = {}
+_memory_ws_tickets: dict[str, tuple[dict[str, Any], float]] = {}
 
 
 def get_redis_client(verify_ping: bool = False) -> Optional[redis.Redis]:
@@ -76,6 +77,7 @@ def reset_memory_fallback_state() -> None:
     _memory_revoked_jti.clear()
     _memory_user_revoked_before.clear()
     _memory_rate_windows.clear()
+    _memory_ws_tickets.clear()
 
 
 def check_rate_limit(scope: str, client_key: str, max_requests: int, window_seconds: int) -> bool:
@@ -183,3 +185,56 @@ def publish_ws_event(event: dict[str, Any]) -> bool:
     except Exception as exc:
         logger.warning("Redis publish_ws_event failed: %s", exc)
         return False
+
+
+def store_ws_ticket(
+    ticket: str,
+    user_id: int,
+    jti: Optional[str],
+    iat: Optional[float],
+    ttl_seconds: int = 30,
+) -> None:
+    """Store a single-use short-lived WebSocket authentication ticket in Redis."""
+    payload = {"user_id": user_id, "jti": jti, "iat": iat}
+    redis_key = f"harvik:ws:ticket:{ticket}"
+    client = get_redis_client()
+    if client is not None:
+        try:
+            client.setex(redis_key, ttl_seconds, json.dumps(payload))
+            return
+        except Exception as exc:
+            logger.warning("Redis store_ws_ticket fallback: %s", exc)
+
+    now = time.time()
+    # Prune expired in-memory tickets to keep bounded size
+    for k in [k for k, (_, exp) in _memory_ws_tickets.items() if exp <= now]:
+        _memory_ws_tickets.pop(k, None)
+    _memory_ws_tickets[ticket] = (payload, now + ttl_seconds)
+
+
+def consume_ws_ticket(ticket: str) -> Optional[dict[str, Any]]:
+    """Atomically retrieve and delete a single-use WebSocket ticket."""
+    if not ticket:
+        return None
+    redis_key = f"harvik:ws:ticket:{ticket}"
+    client = get_redis_client()
+    if client is not None:
+        try:
+            pipe = client.pipeline()
+            pipe.get(redis_key)
+            pipe.delete(redis_key)
+            raw, _ = pipe.execute()
+            if not raw:
+                return None
+            data = json.loads(raw)
+            return data if isinstance(data, dict) else None
+        except Exception as exc:
+            logger.warning("Redis consume_ws_ticket fallback: %s", exc)
+
+    entry = _memory_ws_tickets.pop(ticket, None)
+    if entry is None:
+        return None
+    payload, exp = entry
+    if exp <= time.time():
+        return None
+    return payload

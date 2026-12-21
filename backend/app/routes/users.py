@@ -16,6 +16,7 @@ from app.schemas import (
     UserRoleUpdate,
 )
 from app.services import audit_service, user_service
+from app.websocket import manager
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
@@ -113,6 +114,7 @@ def toggle_user_active(
         )
     if not is_active:
         revoke_user_tokens(user_id)
+        manager.dispatch_revocation(user_id)
     client_ip = request.client.host if request.client else "unknown"
     audit_service.create_audit_log(
         db,
@@ -153,6 +155,7 @@ def update_user_role(
             detail="User not found",
         )
     revoke_user_tokens(user_id)
+    manager.dispatch_revocation(user_id)
     client_ip = request.client.host if request.client else "unknown"
     audit_service.create_audit_log(
         db,
@@ -194,6 +197,7 @@ def delete_user(
     target_email = target.email
     user_service.delete_user(db, user_id)
     revoke_user_tokens(user_id)
+    manager.dispatch_revocation(user_id)
     client_ip = request.client.host if request.client else "unknown"
     audit_service.create_audit_log(
         db,

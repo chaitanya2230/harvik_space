@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 
+from fastapi import HTTPException, status
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
@@ -55,11 +56,6 @@ def get_meeting(db: Session, meeting_id: int) -> Meeting | None:
     return db.query(Meeting).filter(Meeting.id == meeting_id).first()
 
 
-def get_meeting_by_room_name(db: Session, room_name: str) -> Meeting | None:
-    """Get a meeting by LiveKit room name."""
-    return db.query(Meeting).filter(Meeting.room_name == room_name).first()
-
-
 def list_meetings(
     db: Session,
     skip: int = 0,
@@ -90,6 +86,12 @@ def list_meetings(
     return query.order_by(Meeting.created_at.desc(), Meeting.id.desc()).offset(skip).limit(limit).all()
 
 
+def _ensure_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def update_meeting(db: Session, meeting_id: int, meeting_data: MeetingUpdate) -> Meeting | None:
     """Update an existing meeting."""
     meeting = get_meeting(db, meeting_id)
@@ -97,6 +99,15 @@ def update_meeting(db: Session, meeting_id: int, meeting_data: MeetingUpdate) ->
         return None
 
     update_data = meeting_data.model_dump(exclude_unset=True)
+    effective_start = update_data.get("scheduled_start", meeting.scheduled_start)
+    effective_end = update_data.get("scheduled_end", meeting.scheduled_end)
+    if effective_start is not None and effective_end is not None:
+        if _ensure_utc(effective_end) <= _ensure_utc(effective_start):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="scheduled_end must be after scheduled_start",
+            )
+
     for field, value in update_data.items():
         setattr(meeting, field, value)
 

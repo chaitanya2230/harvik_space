@@ -71,7 +71,7 @@ def create_user(db: Session, user_data: UserCreate) -> User:
         full_name=user_data.full_name.strip(),
         email=normalized_email,
         role=user_data.role,
-        is_active=True,
+        is_active=user_data.is_active,
     )
     user.set_password(user_data.password)
     db.add(user)

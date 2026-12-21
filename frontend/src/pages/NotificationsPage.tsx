@@ -1,15 +1,23 @@
-/** Notifications page (Phase 5). */
-
-import React, { useEffect, useState } from "react"
+import { useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
+import { Bell, CheckCheck } from "lucide-react"
 
-import { Alert } from "@/components/ui/alert"
-import { Button } from "@/components/ui/button"
+import NotificationItemCard from "@/components/NotificationItem"
+import {
+  Alert,
+  Button,
+  EmptyState,
+  LoadingState,
+  PageHeader,
+} from "@/components/ui"
 import { apiClient, extractApiError, NotificationItem } from "@/lib/api"
+import { useOptionalRealtime } from "@/lib/realtime"
 
 function NotificationsPage() {
   const navigate = useNavigate()
+  const realtime = useOptionalRealtime()
   const [notifications, setNotifications] = useState<NotificationItem[]>([])
+  const [filterMode, setFilterMode] = useState<"all" | "unread">("all")
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -47,97 +55,106 @@ function NotificationsPage() {
     }
   }
 
+  const handleOpenRelated = (n: NotificationItem) => {
+    if (n.related_entity_type === "meeting" && n.related_entity_id) {
+      navigate(
+        n.type === "invitation" ||
+          (n.type === "meeting_invitation" && n.content?.toLowerCase().includes("invited"))
+          ? "/invitations"
+          : "/meetings"
+      )
+      return
+    }
+    if (n.related_entity_type === "conversation") {
+      navigate(n.related_entity_id ? `/chat?conv=${n.related_entity_id}` : "/chat")
+    }
+  }
+
   useEffect(() => {
-    fetchNotifications()
+    void fetchNotifications()
   }, [])
 
+  useEffect(() => {
+    if (!realtime) return
+    return realtime.subscribeEvents((evt) => {
+      if (evt.event !== "notification" || typeof evt.id !== "number") return
+      const incomingId = evt.id
+      const item: NotificationItem = {
+        id: incomingId,
+        user_id: 0,
+        type: evt.type || "info",
+        title: evt.title || "Notification",
+        content: evt.content ?? null,
+        is_read: evt.is_read ?? false,
+        read_at: null,
+        related_entity_type: evt.related_entity_type ?? null,
+        related_entity_id: evt.related_entity_id ?? null,
+        created_at: evt.created_at || new Date().toISOString(),
+      }
+      setNotifications((prev) =>
+        prev.some((n) => n.id === incomingId) ? prev : [item, ...prev]
+      )
+    })
+  }, [realtime])
+
   if (loading) {
-    return (
-      <div className="flex items-center justify-center py-16">
-        <div className="text-center">
-          <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
-          <p className="mt-2 text-sm text-gray-600">Loading notifications...</p>
-        </div>
-      </div>
-    )
+    return <LoadingState label="Loading notifications..." />
   }
 
   const unreadCount = notifications.filter((n) => !n.is_read).length
+  const visibleNotifications =
+    filterMode === "unread" ? notifications.filter((n) => !n.is_read) : notifications
 
   return (
-    <div className="max-w-3xl mx-auto space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900">Notifications</h1>
-          <p className="text-sm text-gray-600 mt-0.5">{unreadCount} unread</p>
-        </div>
-        {unreadCount > 0 && (
-          <Button variant="outline" size="sm" onClick={markAllAsRead}>
-            Mark all as read
-          </Button>
-        )}
-      </div>
+    <div className="max-w-4xl mx-auto space-y-6">
+      <PageHeader
+        title="Notifications"
+        description={`${unreadCount} unread`}
+        actions={
+          <div className="flex items-center gap-2">
+            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+              {(["all", "unread"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setFilterMode(mode)}
+                  className={`px-3 py-1 rounded-md text-xs font-medium capitalize transition-colors ${
+                    filterMode === mode
+                      ? "bg-slate-900 text-white"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
+            {unreadCount > 0 && (
+              <Button variant="outline" size="sm" onClick={markAllAsRead}>
+                <CheckCheck className="h-4 w-4" aria-hidden="true" />
+                Mark all as read
+              </Button>
+            )}
+          </div>
+        }
+      />
 
       {error && <Alert variant="destructive">{error}</Alert>}
 
-      {notifications.length === 0 ? (
-        <div className="bg-white p-8 rounded-lg border border-gray-200 text-center">
-          <p className="text-sm text-gray-500">No notifications yet.</p>
-        </div>
+      {visibleNotifications.length === 0 ? (
+        <EmptyState
+          icon={Bell}
+          title={filterMode === "unread" ? "No unread notifications" : "No notifications yet"}
+          description="Real-time alerts for new messages and meeting invitations will appear here."
+        />
       ) : (
-        <div className="bg-white rounded-lg border border-gray-200 shadow-sm divide-y divide-gray-100">
-          {notifications.map((n) => (
-            <div
+        <div className="rounded-xl border border-slate-200 bg-white shadow-xs divide-y divide-slate-100 overflow-hidden">
+          {visibleNotifications.map((n) => (
+            <NotificationItemCard
               key={n.id}
-              className={`p-4 flex items-start justify-between gap-4 ${
-                !n.is_read ? "bg-blue-50/70" : "bg-white"
-              }`}
-            >
-              <div className="space-y-1 min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-gray-100 text-gray-700 capitalize">
-                    {n.type.replace("_", " ")}
-                  </span>
-                  <h3 className={`text-sm ${!n.is_read ? "font-semibold text-gray-900" : "text-gray-700"}`}>
-                    {n.title}
-                  </h3>
-                </div>
-                {n.content && <p className="text-xs text-gray-600">{n.content}</p>}
-                <p className="text-[11px] text-gray-400">
-                  {new Date(n.created_at).toLocaleString()}
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                {n.related_entity_type === "meeting" && n.related_entity_id && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => navigate("/meetings")}
-                  >
-                    View
-                  </Button>
-                )}
-                {n.related_entity_type === "conversation" && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => navigate("/chat")}
-                  >
-                    Open Chat
-                  </Button>
-                )}
-                {!n.is_read && (
-                  <button
-                    type="button"
-                    onClick={() => markAsRead(n.id)}
-                    className="text-xs text-primary hover:underline"
-                  >
-                    Mark read
-                  </button>
-                )}
-              </div>
-            </div>
+              notification={n}
+              onMarkAsRead={(id) => void markAsRead(id)}
+              onOpenRelated={handleOpenRelated}
+            />
           ))}
         </div>
       )}

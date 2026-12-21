@@ -1,10 +1,16 @@
-/** Settings page for harvik_space. */
-
-import React, { useEffect, useState } from "react"
+import React, { useEffect, useRef, useState } from "react"
 import { useDispatch } from "react-redux"
 import { useNavigate } from "react-router-dom"
+import { KeyRound, UserCheck } from "lucide-react"
 
-import { Alert, Button, Input, Label } from "@/components/ui"
+import {
+  Alert,
+  Button,
+  FormField,
+  Input,
+  LoadingState,
+  PageHeader,
+} from "@/components/ui"
 import { apiClient, extractApiError, UserProfile } from "@/lib/api"
 import { logout, setUser as setReduxUser } from "@/redux/authSlice"
 
@@ -19,6 +25,16 @@ function SettingsPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
+  const redirectTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current)
+        redirectTimerRef.current = null
+      }
+    }
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -44,6 +60,10 @@ function SettingsPage() {
     e.preventDefault()
     setError(null)
     setSuccess(null)
+    if (!fullName.trim()) {
+      setError("Full name cannot be empty.")
+      return
+    }
     try {
       const res = await apiClient.put<UserProfile>("/api/user/profile", {
         full_name: fullName.trim(),
@@ -73,7 +93,11 @@ function SettingsPage() {
       setCurrentPassword("")
       setNewPassword("")
       setSuccess("Password changed. Please sign in again with your new password.")
-      setTimeout(() => {
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current)
+      }
+      redirectTimerRef.current = window.setTimeout(() => {
+        redirectTimerRef.current = null
         dispatch(logout())
         navigate("/login")
       }, 1200)
@@ -83,72 +107,86 @@ function SettingsPage() {
   }
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center py-16">
-        <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
-      </div>
-    )
+    return <LoadingState label="Loading account settings..." />
   }
 
   return (
-    <div className="max-w-lg mx-auto space-y-6">
-      <h1 className="text-2xl font-bold text-gray-900">Settings</h1>
+    <div className="max-w-2xl mx-auto space-y-6">
+      <PageHeader
+        title="Settings"
+        description="Update account identity details and rotate your password."
+      />
 
       {error && <Alert variant="destructive">{error}</Alert>}
       {success && <Alert variant="success">{success}</Alert>}
 
       <form
         onSubmit={handleUpdateProfile}
-        className="bg-white p-6 rounded-lg border border-gray-200 shadow-sm space-y-4"
+        className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs space-y-4"
       >
-        <h2 className="text-base font-semibold text-gray-900">Account Details</h2>
-        <div>
-          <Label htmlFor="settings-name">Full Name</Label>
-          <Input
-            id="settings-name"
-            value={fullName}
-            onChange={(e) => setFullName(e.target.value)}
-            required
-          />
+        <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+          <UserCheck className="h-4 w-4 text-blue-600" aria-hidden="true" />
+          <h2 className="text-base font-semibold text-slate-900">Account Details</h2>
         </div>
-        <div>
-          <Label htmlFor="settings-email">Email</Label>
-          <Input id="settings-email" value={email} disabled />
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <FormField id="settings-name" label="Full Name" required>
+            <Input
+              id="settings-name"
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              required
+            />
+          </FormField>
+          <FormField id="settings-email" label="Email">
+            <Input id="settings-email" value={email} disabled />
+          </FormField>
         </div>
-        <Button type="submit" className="w-full">
-          Save Profile
-        </Button>
+
+        <div className="flex justify-end">
+          <Button type="submit">Save Profile</Button>
+        </div>
       </form>
 
       <form
         onSubmit={handleChangePassword}
-        className="bg-white p-6 rounded-lg border border-gray-200 shadow-sm space-y-4"
+        className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs space-y-4"
       >
-        <h2 className="text-base font-semibold text-gray-900">Change Password</h2>
-        <div>
-          <Label htmlFor="settings-cur-pw">Current Password</Label>
-          <Input
-            id="settings-cur-pw"
-            type="password"
-            value={currentPassword}
-            onChange={(e) => setCurrentPassword(e.target.value)}
-            required
-          />
+        <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+          <KeyRound className="h-4 w-4 text-slate-600" aria-hidden="true" />
+          <h2 className="text-base font-semibold text-slate-900">Change Password</h2>
         </div>
-        <div>
-          <Label htmlFor="settings-new-pw">New Password (min 8 chars)</Label>
-          <Input
-            id="settings-new-pw"
-            type="password"
-            minLength={8}
-            value={newPassword}
-            onChange={(e) => setNewPassword(e.target.value)}
-            required
-          />
+        <p className="text-xs text-slate-500">
+          Changing your password immediately revokes existing sessions and active WebSockets.
+        </p>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <FormField id="settings-cur-pw" label="Current Password" required>
+            <Input
+              id="settings-cur-pw"
+              type="password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              required
+            />
+          </FormField>
+          <FormField id="settings-new-pw" label="New Password (min 8 chars)" required>
+            <Input
+              id="settings-new-pw"
+              type="password"
+              minLength={8}
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              required
+            />
+          </FormField>
         </div>
-        <Button type="submit" variant="outline" className="w-full">
-          Change Password
-        </Button>
+
+        <div className="flex justify-end">
+          <Button type="submit" variant="outline">
+            Change Password
+          </Button>
+        </div>
       </form>
     </div>
   )

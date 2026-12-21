@@ -1,6 +1,6 @@
-/** Participant list component - displays live room participants with search and host controls. */
-
-import React, { useState } from "react"
+import { useState } from "react"
+import { Mic, MicOff, UserMinus, Video, VideoOff } from "lucide-react"
+import { SearchInput, UserAvatar } from "@/components/ui"
 
 export interface LiveParticipantSummary {
   identity: string
@@ -33,63 +33,79 @@ function ParticipantList({
     : participants
 
   return (
-    <aside className="w-72 bg-gray-800 border-l border-gray-700 flex flex-col h-full">
-      <div className="p-3 border-b border-gray-700 space-y-2">
+    <aside className="w-72 sm:w-80 bg-slate-900 border-l border-slate-800 flex flex-col h-full shrink-0">
+      <div className="p-3.5 border-b border-slate-800 space-y-2.5">
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-bold text-white">Participants ({participants.length})</h3>
+          <h3 className="text-sm font-semibold text-white">
+            Participants ({participants.length})
+          </h3>
         </div>
         {participants.length > 6 && (
-          <input
-            type="search"
+          <SearchInput
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={setSearch}
             placeholder="Filter participants..."
             aria-label="Filter participants"
-            className="w-full px-2.5 py-1.5 rounded bg-gray-900 border border-gray-700 text-xs text-white placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-primary"
+            className="h-8 bg-slate-950 border-slate-800 text-xs text-white placeholder:text-slate-500"
           />
         )}
       </div>
 
-      <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
+      <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
         {filtered.map((p) => (
           <div
             key={p.identity}
-            className={`flex items-center gap-2 p-2 rounded-lg ${
-              p.isSpeaking ? "bg-green-900/30 border border-green-500/40" : "bg-gray-700/50"
+            className={`flex items-center gap-2.5 p-2.5 rounded-lg border transition-colors ${
+              p.isSpeaking
+                ? "bg-emerald-950/40 border-emerald-500/40"
+                : "bg-slate-800/50 border-transparent"
             }`}
           >
-            <div className="w-8 h-8 rounded-full bg-primary/70 flex items-center justify-center text-white text-xs font-bold shrink-0">
-              {p.name.charAt(0).toUpperCase()}
-            </div>
+            <UserAvatar name={p.name} size="sm" tone="indigo" />
             <div className="flex-1 min-w-0">
               <p className="text-xs font-medium text-white truncate">
                 {p.name} {p.isLocal ? "(You)" : ""}
               </p>
-              <p className="text-[11px] text-gray-400">
-                {p.audioMuted ? "Mic muted" : "Mic on"} · {p.videoMuted ? "Cam off" : "Cam on"}
-              </p>
+              <div className="flex items-center gap-2 mt-0.5 text-[11px] text-slate-400">
+                <span className="inline-flex items-center gap-1">
+                  {p.audioMuted ? (
+                    <MicOff className="h-3 w-3 text-rose-400" aria-hidden="true" />
+                  ) : (
+                    <Mic className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                  )}
+                  {p.audioMuted ? "Muted" : "Mic on"}
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  {p.videoMuted ? (
+                    <VideoOff className="h-3 w-3 text-slate-500" aria-hidden="true" />
+                  ) : (
+                    <Video className="h-3 w-3 text-blue-400" aria-hidden="true" />
+                  )}
+                  {p.videoMuted ? "Cam off" : "Cam on"}
+                </span>
+              </div>
             </div>
             {isHost && !p.isLocal && (
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 shrink-0">
                 {!p.audioMuted && (
                   <button
                     type="button"
                     onClick={() => onMuteParticipant(p.identity)}
-                    className="p-1 text-xs rounded hover:bg-gray-600 text-gray-200"
+                    className="p-1.5 rounded-md hover:bg-slate-700 text-slate-200 transition-colors"
                     title="Mute participant"
                     aria-label={`Mute ${p.name}`}
                   >
-                    🔇
+                    <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => onRemoveParticipant(p.identity)}
-                  className="p-1 text-xs rounded hover:bg-red-900/40 text-red-400"
+                  className="p-1.5 rounded-md hover:bg-rose-950 text-rose-400 transition-colors"
                   title="Remove participant"
                   aria-label={`Remove ${p.name}`}
                 >
-                  ✕
+                  <UserMinus className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </div>
             )}

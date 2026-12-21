@@ -190,7 +190,18 @@ def validate_resource_access(
     conversation_id: int | None = None,
     meeting_id: int | None = None,
 ) -> None:
-    """Validate that the user has access to the associated conversation or meeting."""
+    """Validate that the file belongs to exactly one authorized conversation or meeting."""
+    if conversation_id is None and meeting_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="File upload must be associated with a conversation or meeting",
+        )
+    if conversation_id is not None and meeting_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="File upload cannot be associated with both a conversation and a meeting",
+        )
+
     if conversation_id is not None:
         conversation = (
             db.query(Conversation).filter(Conversation.id == conversation_id).first()
@@ -244,9 +255,9 @@ async def create_file_attachment(
     conversation_id: int | None = None,
     meeting_id: int | None = None,
 ) -> FileAttachment:
-    """Validate, store, and record metadata for a file attachment."""
-    safe_name, content, mime_type = await asyncio.to_thread(validate_file, file)
+    """Validate authorization, file content, store bytes, and record metadata."""
     validate_resource_access(db, uploader_id, conversation_id, meeting_id)
+    safe_name, content, mime_type = await asyncio.to_thread(validate_file, file)
 
     stored_filename = generate_stored_filename(safe_name)
     storage_path = await storage.upload_file(

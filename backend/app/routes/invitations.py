@@ -46,17 +46,24 @@ def create_invitation(
         invitee_id=invitation_data.invitee_id,
     )
 
+    enriched = invitation_service.enrich_single_invitation(db, invitation)
+    meeting_title = (
+        enriched["meeting"]["title"]
+        if isinstance(enriched, dict) and isinstance(enriched.get("meeting"), dict)
+        else f"meeting #{invitation_data.meeting_id}"
+    )
+
     notification_service.create_notification(
         db,
         user_id=invitation_data.invitee_id,
         type="invitation",
         title="Meeting Invitation",
-        content=f"{current_user.full_name} has invited you to a meeting",
+        content=f"{current_user.full_name} has invited you to {meeting_title}",
         related_entity_type="meeting",
         related_entity_id=invitation_data.meeting_id,
     )
 
-    return invitation_service.enrich_single_invitation(db, invitation)
+    return enriched
 
 
 @router.get("", response_model=List[MeetingInvitationResponse])

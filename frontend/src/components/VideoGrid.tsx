@@ -1,7 +1,8 @@
-/** Video grid component - LiveKit adaptive gallery & active speaker layouts with pagination (supports 50-100+ participants). */
-
-import React, { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Participant, Track, TrackPublication } from "livekit-client"
+import { ChevronLeft, ChevronRight, Mic, MicOff, Monitor } from "lucide-react"
+import { UserAvatar } from "@/components/ui"
+import { cn } from "@/lib/utils"
 
 export interface VideoTileData {
   participant: Participant
@@ -83,30 +84,42 @@ function ParticipantTile({
 
   return (
     <div
-      className={`relative rounded-xl overflow-hidden bg-gray-800 border-2 transition-colors flex items-center justify-center ${
-        tile.isSpeaking ? "border-green-400" : "border-gray-700"
-      } ${compact ? "min-h-[140px]" : "min-h-[200px]"}`}
+      className={cn(
+        "relative rounded-xl overflow-hidden bg-slate-900 border transition-all flex items-center justify-center",
+        tile.isSpeaking
+          ? "border-emerald-400 ring-2 ring-emerald-400/40"
+          : "border-slate-800",
+        compact ? "min-h-[140px]" : "min-h-[200px]"
+      )}
     >
       {hasVideo ? (
         <AttachedVideo publication={tile.videoPublication} muted={tile.isLocal} />
       ) : (
-        <div className="flex flex-col items-center justify-center p-4">
-          <div className="w-14 h-14 rounded-full bg-primary/80 flex items-center justify-center text-white text-xl font-bold">
-            {displayName.charAt(0).toUpperCase()}
-          </div>
-          <span className="mt-2 text-xs text-gray-300 truncate max-w-[160px]">{displayName}</span>
+        <div className="flex flex-col items-center justify-center p-4 gap-2">
+          <UserAvatar name={displayName} size="xl" tone="indigo" />
+          <span className="text-xs font-medium text-slate-300 truncate max-w-[180px]">
+            {displayName}
+          </span>
         </div>
       )}
 
-      <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-2 pointer-events-none">
-        <span className="px-2 py-0.5 rounded bg-black/65 text-white text-xs truncate">
+      <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2 pointer-events-none">
+        <span className="px-2.5 py-1 rounded-md bg-slate-950/75 backdrop-blur-sm text-white text-xs font-medium truncate">
           {displayName} {tile.isLocal ? "(You)" : ""}
         </span>
         <span
-          className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
-            tile.audioMuted ? "bg-red-600/85 text-white" : "bg-black/60 text-green-300"
-          }`}
+          className={cn(
+            "inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium backdrop-blur-sm",
+            tile.audioMuted
+              ? "bg-rose-600/90 text-white"
+              : "bg-slate-950/75 text-emerald-300"
+          )}
         >
+          {tile.audioMuted ? (
+            <MicOff className="h-3 w-3" aria-hidden="true" />
+          ) : (
+            <Mic className="h-3 w-3" aria-hidden="true" />
+          )}
           {tile.audioMuted ? "Muted" : "Live"}
         </span>
       </div>
@@ -131,7 +144,6 @@ function VideoGrid({ tiles, layoutMode, pageSize = 9 }: VideoGridProps) {
     }
   }, [page, totalPages])
 
-  // Render remote audio elements for all remote participants so audio plays regardless of video page
   const remoteAudioPubs = tiles
     .filter((t) => !t.isLocal)
     .map((t) => ({
@@ -154,8 +166,7 @@ function VideoGrid({ tiles, layoutMode, pageSize = 9 }: VideoGridProps) {
       : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
 
   return (
-    <div className="relative w-full h-full flex flex-col bg-gray-900 p-3 gap-3 overflow-hidden">
-      {/* Hidden remote audio tags */}
+    <div className="relative w-full h-full flex flex-col bg-slate-950 p-3 sm:p-4 gap-3 overflow-hidden">
       <div className="hidden" aria-hidden="true">
         {remoteAudioPubs.map((item) => (
           <AttachedAudio key={item.key} publication={item.pub} />
@@ -164,13 +175,14 @@ function VideoGrid({ tiles, layoutMode, pageSize = 9 }: VideoGridProps) {
 
       {screenTile ? (
         <div className="flex-1 flex flex-col lg:flex-row gap-3 min-h-0">
-          <div className="flex-1 bg-black rounded-xl border border-gray-700 overflow-hidden relative min-h-[240px]">
+          <div className="flex-1 bg-black rounded-xl border border-slate-800 overflow-hidden relative min-h-[240px]">
             <AttachedVideo publication={screenTile.screenPublication} muted={screenTile.isLocal} contain />
-            <div className="absolute top-3 left-3 px-2.5 py-1 rounded bg-black/70 text-white text-xs">
+            <div className="absolute top-3 left-3 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-950/80 backdrop-blur-sm text-white text-xs font-medium">
+              <Monitor className="h-3.5 w-3.5 text-blue-400" aria-hidden="true" />
               Screen share · {screenTile.participant.name || screenTile.participant.identity}
             </div>
           </div>
-          <div className="lg:w-64 flex lg:flex-col gap-2 overflow-auto">
+          <div className="lg:w-64 flex lg:flex-col gap-2.5 overflow-auto">
             {pagedTiles.slice(0, 4).map((tile) => (
               <ParticipantTile key={tile.participant.identity} tile={tile} compact />
             ))}
@@ -184,7 +196,7 @@ function VideoGrid({ tiles, layoutMode, pageSize = 9 }: VideoGridProps) {
             </div>
           </div>
           {tiles.length > 1 && (
-            <div className="lg:w-64 grid grid-cols-2 lg:grid-cols-1 gap-2 overflow-y-auto">
+            <div className="lg:w-64 grid grid-cols-2 lg:grid-cols-1 gap-2.5 overflow-y-auto">
               {pagedTiles
                 .filter((t) => t.participant.identity !== activeSpeakerTile.participant.identity)
                 .slice(0, 5)
@@ -203,13 +215,14 @@ function VideoGrid({ tiles, layoutMode, pageSize = 9 }: VideoGridProps) {
       )}
 
       {totalPages > 1 && (
-        <div className="flex items-center justify-center gap-3 pt-1 text-xs text-gray-300">
+        <div className="flex items-center justify-center gap-3 pt-1 text-xs text-slate-300 tabular-nums">
           <button
             type="button"
             disabled={safePage === 0}
             onClick={() => setPage((p) => Math.max(0, p - 1))}
-            className="px-3 py-1 rounded bg-gray-800 border border-gray-700 disabled:opacity-40 hover:bg-gray-700"
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 disabled:opacity-40 hover:bg-slate-800"
           >
+            <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
             Previous
           </button>
           <span>
@@ -219,9 +232,10 @@ function VideoGrid({ tiles, layoutMode, pageSize = 9 }: VideoGridProps) {
             type="button"
             disabled={safePage >= totalPages - 1}
             onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-            className="px-3 py-1 rounded bg-gray-800 border border-gray-700 disabled:opacity-40 hover:bg-gray-700"
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 disabled:opacity-40 hover:bg-slate-800"
           >
             Next
+            <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       )}

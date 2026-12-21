@@ -1,9 +1,10 @@
-/** Conversation list component - shows direct and group conversations. */
-
-import React from "react"
+import { useState } from "react"
 import { useSelector } from "react-redux"
+import { MessageSquare } from "lucide-react"
+import { SearchInput, UserAvatar } from "@/components/ui"
 import { ConversationItem } from "@/lib/api"
 import { RootState } from "@/redux/store"
+import { cn } from "@/lib/utils"
 
 interface ConversationListProps {
   conversations: ConversationItem[]
@@ -17,63 +18,97 @@ function ConversationList({
   onSelect,
 }: ConversationListProps) {
   const { user } = useSelector((state: RootState) => state.auth)
+  const [search, setSearch] = useState("")
 
-  if (conversations.length === 0) {
-    return (
-      <div className="p-4">
-        <p className="text-sm text-gray-500 text-center mt-8">
-          No conversations yet. Click "New Chat" to start messaging.
-        </p>
-      </div>
-    )
-  }
+  const getLabel = (conv: ConversationItem) =>
+    conv.name ||
+    conv.participants
+      .filter((p) => p.id !== user?.id)
+      .map((p) => p.full_name)
+      .join(", ") ||
+    (conv.is_group ? "Group Chat" : "Direct Message")
+
+  const filtered = conversations.filter((conv) => {
+    const q = search.trim().toLowerCase()
+    if (!q) return true
+    return getLabel(conv).toLowerCase().includes(q)
+  })
 
   return (
-    <div className="flex-1 overflow-y-auto p-2 space-y-1">
-      {conversations.map((conv) => {
-        const displayName =
-          conv.name ||
-          conv.participants
-            .filter((p) => p.id !== user?.id)
-            .map((p) => p.full_name)
-            .join(", ") ||
-          (conv.is_group ? "Group Chat" : "Direct Message")
-        const isSelected = conv.id === selectedId
+    <div className="flex-1 flex flex-col min-h-0">
+      <div className="p-3 border-b border-slate-200 bg-slate-50/70">
+        <SearchInput
+          value={search}
+          onChange={setSearch}
+          placeholder="Search conversations..."
+          aria-label="Search conversations"
+          className="h-8 text-xs"
+        />
+      </div>
 
-        return (
-          <button
-            key={conv.id}
-            type="button"
-            onClick={() => onSelect(conv)}
-            className={`w-full text-left p-3 rounded-lg transition-colors flex items-center gap-3 ${
-              isSelected
-                ? "bg-primary text-white"
-                : "text-gray-700 hover:bg-gray-100"
-            }`}
-          >
-            <div
-              className={`w-9 h-9 rounded-full flex items-center justify-center text-white text-xs font-bold shrink-0 ${
-                conv.is_group ? "bg-blue-500" : "bg-gray-500"
-              }`}
-            >
-              {displayName.charAt(0).toUpperCase()}
-            </div>
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-sm font-medium truncate">{displayName}</p>
-                {conv.unread_count > 0 && !isSelected && (
-                  <span className="text-[11px] font-bold bg-primary text-white px-2 py-0.5 rounded-full">
-                    {conv.unread_count}
-                  </span>
+      {filtered.length === 0 ? (
+        <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
+          <MessageSquare className="h-6 w-6 text-slate-300 mb-2" aria-hidden="true" />
+          <p className="text-xs text-slate-500">
+            {conversations.length === 0
+              ? 'No conversations yet. Click "+ New Chat" to start messaging.'
+              : "No conversations match your search."}
+          </p>
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-auto p-2 space-y-1">
+          {filtered.map((conv) => {
+            const displayName = getLabel(conv)
+            const isSelected = conv.id === selectedId
+
+            return (
+              <button
+                key={conv.id}
+                type="button"
+                onClick={() => onSelect(conv)}
+                className={cn(
+                  "w-full text-left px-3 py-2.5 rounded-lg transition-colors flex items-center gap-3 border",
+                  isSelected
+                    ? "bg-blue-50 border-blue-200 text-slate-900"
+                    : "border-transparent text-slate-700 hover:bg-slate-100/80"
                 )}
-              </div>
-              <p className={`text-xs truncate ${isSelected ? "text-blue-100" : "text-gray-500"}`}>
-                {conv.is_group ? `${conv.participants.length} members` : "Direct message"}
-              </p>
-            </div>
-          </button>
-        )
-      })}
+              >
+                <UserAvatar name={displayName} isGroup={conv.is_group} size="md" />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <p
+                      className={cn(
+                        "text-sm truncate",
+                        isSelected || conv.unread_count > 0
+                          ? "font-semibold text-slate-900"
+                          : "font-medium text-slate-800"
+                      )}
+                    >
+                      {displayName}
+                    </p>
+                    <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
+                      {new Date(conv.updated_at).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 mt-0.5">
+                    <p className="text-xs text-slate-500 truncate">
+                      {conv.is_group ? `${conv.participants.length} members` : "Direct message"}
+                    </p>
+                    {conv.unread_count > 0 && !isSelected && (
+                      <span className="text-[10px] font-semibold bg-blue-600 text-white px-1.5 py-0.5 rounded-full tabular-nums">
+                        {conv.unread_count}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </button>
+            )
+          })}
+        </div>
+      )}
     </div>
   )
 }

@@ -1,6 +1,5 @@
-/** Message input component - compose and send messages. */
-
 import React, { useEffect, useRef, useState } from "react"
+import { Send } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { apiClient, ChatMessageItem, extractApiError } from "@/lib/api"
@@ -46,11 +45,13 @@ function MessageInput({ conversationId, onMessageSent }: MessageInputProps) {
   }
 
   return (
-    <div className="border-t border-gray-200 bg-white p-3">
+    <div className="border-t border-slate-200 bg-white p-3 sm:px-4">
       {error && (
-        <div className="mb-2 p-2 rounded bg-red-50 text-red-700 text-xs">{error}</div>
+        <div className="mb-2 p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+          {error}
+        </div>
       )}
-      <form onSubmit={handleSend} className="flex gap-2">
+      <form onSubmit={handleSend} className="flex items-center gap-2">
         <Input
           ref={inputRef}
           type="text"
@@ -59,8 +60,14 @@ function MessageInput({ conversationId, onMessageSent }: MessageInputProps) {
           placeholder="Type a message..."
           aria-label="Message content"
           disabled={sending}
+          className="h-10"
         />
-        <Button type="submit" disabled={!content.trim() || sending} className="px-4">
+        <Button
+          type="submit"
+          disabled={!content.trim() || sending}
+          className="h-10 px-4 shrink-0"
+        >
+          <Send className="h-3.5 w-3.5" aria-hidden="true" />
           {sending ? "Sending..." : "Send"}
         </Button>
       </form>

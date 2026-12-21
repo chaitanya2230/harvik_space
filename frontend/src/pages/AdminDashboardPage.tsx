@@ -1,10 +1,28 @@
-/** Admin Dashboard page (Phase 6). */
-
-import React, { useEffect, useState } from "react"
+import { useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
+import {
+  Activity,
+  Database,
+  FileText,
+  FolderOpen,
+  MessageSquare,
+  Radio,
+  Server,
+  Users,
+  Video,
+} from "lucide-react"
 
-import { Alert } from "@/components/ui/alert"
-import { Button } from "@/components/ui/button"
+import {
+  Alert,
+  Button,
+  DataTable,
+  DataTableColumn,
+  EmptyState,
+  LoadingState,
+  PageHeader,
+  StatCard,
+  StatusBadge,
+} from "@/components/ui"
 import { apiClient, extractApiError } from "@/lib/api"
 
 interface AdminStats {
@@ -60,125 +78,162 @@ function AdminDashboardPage() {
     }
   }, [])
 
+  const auditColumns: DataTableColumn<AuditEntry>[] = [
+    {
+      key: "timestamp",
+      header: "Timestamp",
+      render: (log) => (
+        <span className="text-xs text-slate-500 tabular-nums whitespace-nowrap">
+          {new Date(log.created_at).toLocaleString()}
+        </span>
+      ),
+    },
+    {
+      key: "action",
+      header: "Action",
+      render: (log) => (
+        <span className="font-mono text-xs font-medium text-slate-900">{log.action}</span>
+      ),
+    },
+    {
+      key: "actor",
+      header: "Actor ID",
+      render: (log) => (
+        <span className="text-xs text-slate-700 tabular-nums">{log.actor_id ?? "—"}</span>
+      ),
+    },
+    {
+      key: "ip",
+      header: "IP",
+      render: (log) => (
+        <span className="font-mono text-xs text-slate-500">{log.ip_address || "—"}</span>
+      ),
+    },
+    {
+      key: "details",
+      header: "Details",
+      render: (log) => (
+        <span className="text-xs text-slate-600 block max-w-md truncate">{log.details || "—"}</span>
+      ),
+    },
+  ]
+
   if (loading) {
-    return (
-      <div className="flex items-center justify-center py-16">
-        <div className="text-center">
-          <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
-          <p className="mt-2 text-sm text-gray-600">Loading admin dashboard...</p>
-        </div>
-      </div>
-    )
+    return <LoadingState label="Loading admin dashboard..." />
   }
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-gray-900">Admin Dashboard</h1>
-          <p className="text-sm text-gray-600 mt-0.5">Usage metrics, service health, and security audit trail</p>
-        </div>
-        <Button onClick={() => navigate("/user-management")}>Manage Users</Button>
-      </div>
+      <PageHeader
+        title="Admin Dashboard"
+        description="Usage metrics, live service health, and security audit trail."
+        actions={
+          <>
+            <Button variant="outline" onClick={() => navigate("/audit-logs")}>
+              <FileText className="h-4 w-4" aria-hidden="true" />
+              Full Audit Logs
+            </Button>
+            <Button onClick={() => navigate("/user-management")}>
+              <Users className="h-4 w-4" aria-hidden="true" />
+              Manage Users
+            </Button>
+          </>
+        }
+      />
 
       {error && <Alert variant="destructive">{error}</Alert>}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm">
-          <div className="text-xs font-medium text-gray-500">Users (Active / Total)</div>
-          <div className="text-2xl font-bold text-gray-900 mt-1">
-            {stats?.active_users ?? 0} / {stats?.total_users ?? 0}
-          </div>
-        </div>
-        <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm">
-          <div className="text-xs font-medium text-gray-500">Meetings (Active / Total)</div>
-          <div className="text-2xl font-bold text-gray-900 mt-1">
-            {stats?.active_meetings ?? 0} / {stats?.total_meetings ?? 0}
-          </div>
-        </div>
-        <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm">
-          <div className="text-xs font-medium text-gray-500">Chat Messages</div>
-          <div className="text-2xl font-bold text-gray-900 mt-1">{stats?.total_messages ?? 0}</div>
-        </div>
-        <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm">
-          <div className="text-xs font-medium text-gray-500">Shared Files</div>
-          <div className="text-2xl font-bold text-gray-900 mt-1">{stats?.total_files ?? 0}</div>
-        </div>
+        <StatCard
+          label="Users (Active / Total)"
+          value={`${stats?.active_users ?? 0} / ${stats?.total_users ?? 0}`}
+          icon={Users}
+          tone="blue"
+          onClick={() => navigate("/user-management")}
+        />
+        <StatCard
+          label="Meetings (Active / Total)"
+          value={`${stats?.active_meetings ?? 0} / ${stats?.total_meetings ?? 0}`}
+          icon={Video}
+          tone="emerald"
+        />
+        <StatCard
+          label="Chat Messages"
+          value={stats?.total_messages ?? 0}
+          helper={`${stats?.total_conversations ?? 0} conversations`}
+          icon={MessageSquare}
+          tone="slate"
+        />
+        <StatCard
+          label="Shared Files"
+          value={stats?.total_files ?? 0}
+          icon={FolderOpen}
+          tone="amber"
+        />
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white p-4 rounded-lg border border-gray-200 flex items-center justify-between">
-          <span className="text-sm font-medium text-gray-700">PostgreSQL Database</span>
-          <span
-            className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-              stats?.database_status === "healthy"
-                ? "bg-green-100 text-green-700"
-                : "bg-red-100 text-red-700"
-            }`}
-          >
-            {stats?.database_status || "unknown"}
-          </span>
+        <div className="rounded-xl border border-slate-200 bg-white p-4 flex items-center justify-between shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <Database className="h-4 w-4 text-slate-500" aria-hidden="true" />
+            <span className="text-sm font-medium text-slate-700">PostgreSQL Database</span>
+          </div>
+          <StatusBadge
+            status={stats?.database_status || "unknown"}
+            showDot
+            tone={stats?.database_status === "healthy" ? "success" : "danger"}
+          />
         </div>
-        <div className="bg-white p-4 rounded-lg border border-gray-200 flex items-center justify-between">
-          <span className="text-sm font-medium text-gray-700">Redis Coordination</span>
-          <span
-            className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-              stats?.redis_status === "healthy"
-                ? "bg-green-100 text-green-700"
-                : "bg-amber-100 text-amber-700"
-            }`}
-          >
-            {stats?.redis_status || "unknown"}
-          </span>
+        <div className="rounded-xl border border-slate-200 bg-white p-4 flex items-center justify-between shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <Server className="h-4 w-4 text-slate-500" aria-hidden="true" />
+            <span className="text-sm font-medium text-slate-700">Redis Coordination</span>
+          </div>
+          <StatusBadge
+            status={stats?.redis_status || "unknown"}
+            showDot
+            tone={stats?.redis_status === "healthy" ? "success" : "warning"}
+          />
         </div>
-        <div className="bg-white p-4 rounded-lg border border-gray-200 flex items-center justify-between">
-          <span className="text-sm font-medium text-gray-700">LiveKit Media SFU</span>
-          <span
-            className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-              stats?.livekit_status === "healthy"
-                ? "bg-green-100 text-green-700"
-                : "bg-amber-100 text-amber-700"
-            }`}
-          >
-            {stats?.livekit_status || "unknown"}
-          </span>
+        <div className="rounded-xl border border-slate-200 bg-white p-4 flex items-center justify-between shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <Radio className="h-4 w-4 text-slate-500" aria-hidden="true" />
+            <span className="text-sm font-medium text-slate-700">LiveKit Media SFU</span>
+          </div>
+          <StatusBadge
+            status={stats?.livekit_status || "unknown"}
+            showDot
+            tone={stats?.livekit_status === "healthy" ? "success" : "warning"}
+          />
         </div>
       </div>
 
-      <section className="bg-white rounded-lg border border-gray-200 shadow-sm overflow-hidden">
-        <div className="px-5 py-4 border-b border-gray-200">
-          <h2 className="text-base font-semibold text-gray-900">Recent Audit Logs</h2>
-        </div>
-        {auditLogs.length === 0 ? (
-          <p className="p-6 text-sm text-gray-500 text-center">No audit events recorded yet.</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-gray-50 border-b border-gray-200">
-                <tr>
-                  <th className="px-4 py-2.5 font-medium text-gray-600">Timestamp</th>
-                  <th className="px-4 py-2.5 font-medium text-gray-600">Action</th>
-                  <th className="px-4 py-2.5 font-medium text-gray-600">Actor ID</th>
-                  <th className="px-4 py-2.5 font-medium text-gray-600">IP</th>
-                  <th className="px-4 py-2.5 font-medium text-gray-600">Details</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {auditLogs.map((log) => (
-                  <tr key={log.id} className="hover:bg-gray-50">
-                    <td className="px-4 py-2.5 whitespace-nowrap text-gray-500">
-                      {new Date(log.created_at).toLocaleString()}
-                    </td>
-                    <td className="px-4 py-2.5 font-mono font-medium text-gray-900">{log.action}</td>
-                    <td className="px-4 py-2.5 text-gray-700">{log.actor_id ?? "—"}</td>
-                    <td className="px-4 py-2.5 text-gray-500">{log.ip_address || "—"}</td>
-                    <td className="px-4 py-2.5 text-gray-600 max-w-md truncate">{log.details || "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Activity className="h-4 w-4 text-slate-500" aria-hidden="true" />
+            <h2 className="text-sm font-semibold text-slate-900">Recent Audit Logs</h2>
           </div>
-        )}
+          <button
+            type="button"
+            onClick={() => navigate("/audit-logs")}
+            className="text-xs font-medium text-blue-700 hover:underline"
+          >
+            View all logs
+          </button>
+        </div>
+        <DataTable
+          data={auditLogs}
+          columns={auditColumns}
+          getRowKey={(log) => log.id}
+          emptyState={
+            <EmptyState
+              icon={FileText}
+              title="No audit events recorded yet"
+              description="Administrative actions and authentication events will appear here."
+            />
+          }
+        />
       </section>
     </div>
   )

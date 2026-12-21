@@ -24,7 +24,7 @@ from app.routes.messages import router as messages_router
 from app.routes.notifications import router as notifications_router
 from app.routes.users import router as users_router
 from app.services import conversation_service
-from app.websocket import get_ws_current_user, manager, redis_pubsub_listener
+from app.websocket import get_ws_current_user, is_ws_session_active, manager, redis_pubsub_listener
 
 structlog.configure(
     processors=[
@@ -54,6 +54,7 @@ async def lifespan(app: FastAPI):
         get_redis_client(verify_ping=True)
     except Exception as exc:
         logger.warning("Redis warmup check failed", error=str(exc))
+    manager.set_event_loop(asyncio.get_running_loop())
     pubsub_task = asyncio.create_task(redis_pubsub_listener())
     try:
         yield
@@ -102,7 +103,7 @@ async def security_headers_middleware(request: Request, call_next):
             "Content-Security-Policy",
             "default-src 'none'; frame-ancestors 'none'",
         )
-    if request.url.path in ("/token", "/logout", "/api/meetings/token") or request.url.path.startswith(
+    if request.url.path in ("/token", "/logout", "/api/meetings/token", "/api/ws/ticket") or request.url.path.startswith(
         "/api/user"
     ):
         response.headers.setdefault("Cache-Control", "no-store")
@@ -122,13 +123,17 @@ app.include_router(audit_router)
 
 
 @app.websocket("/ws/chat")
-async def websocket_chat(websocket: WebSocket, token: str | None = None):
-    """WebSocket endpoint for real-time chat messages and notifications."""
-    user_id = await get_ws_current_user(websocket, token)
-    await manager.connect(websocket, user_id)
+async def websocket_chat(websocket: WebSocket, ticket: str | None = None):
+    """WebSocket endpoint for real-time chat messages and notifications using single-use tickets."""
+    user_id, jti, iat = await get_ws_current_user(websocket, ticket)
+    await manager.connect(websocket, user_id, jti=jti, iat=iat)
     try:
         while True:
             data = await websocket.receive_text()
+            if not is_ws_session_active(user_id, jti, iat):
+                await websocket.close(code=1008, reason="Session revoked")
+                manager.disconnect(websocket, user_id)
+                break
             try:
                 message = json.loads(data)
             except Exception:
@@ -170,7 +175,9 @@ async def websocket_chat(websocket: WebSocket, token: str | None = None):
                 await websocket.send_json({"status": "subscribed", "conversation_id": conv_id_int})
             else:
                 await websocket.send_json({"status": "received"})
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
         manager.disconnect(websocket, user_id)
 
 
@@ -215,17 +222,6 @@ async def redis_health_check() -> dict[str, str]:
         logger.error("Redis health check failed")
         raise HTTPException(status_code=503, detail="Redis unavailable")
     return {"status": "healthy", "cache": "redis"}
-
-
-@app.get(
-    "/api/v1/test",
-    summary="Test API endpoint",
-    description="A simple test endpoint under /api/v1.",
-    tags=["api v1"],
-)
-async def api_test() -> dict[str, str]:
-    """Test API endpoint."""
-    return {"message": "API v1 is working", "version": settings.app_version}
 
 
 @app.exception_handler(HTTPException)

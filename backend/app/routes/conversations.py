@@ -6,19 +6,20 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_active_user, get_db
-from app.database import User
+from app.database import ConversationParticipant, User
 from app.schemas import (
     ConversationCreate,
     ConversationParticipantResponse,
     ConversationResponse,
 )
 from app.services import conversation_service
+from app.websocket import manager
 
 router = APIRouter(prefix="/api/conversations", tags=["conversations"])
 
 
 @router.post("", response_model=ConversationResponse, status_code=status.HTTP_201_CREATED)
-def create_conversation(
+async def create_conversation(
     conversation_data: ConversationCreate,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
@@ -27,7 +28,30 @@ def create_conversation(
     conversation = conversation_service.create_conversation(
         db, conversation_data, current_user.id
     )
-    return conversation_service.enrich_conversations(db, [conversation], current_user.id)[0]
+    enriched = conversation_service.enrich_conversations(db, [conversation], current_user.id)[0]
+    participant_ids = [
+        p.user_id
+        for p in db.query(ConversationParticipant.user_id)
+        .join(User, ConversationParticipant.user_id == User.id)
+        .filter(
+            ConversationParticipant.conversation_id == conversation.id,
+            User.is_active == True,  # noqa: E712
+        )
+        .all()
+    ]
+    event_payload = {
+        "event": "conversation_created",
+        "conversation_id": conversation.id,
+    }
+    await manager.broadcast_to_users(participant_ids, event_payload)
+    manager.publish_cross_worker(
+        {
+            "kind": "users",
+            "user_ids": participant_ids,
+            "payload": event_payload,
+        }
+    )
+    return enriched
 
 
 @router.get("", response_model=List[ConversationResponse])

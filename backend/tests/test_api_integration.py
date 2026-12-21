@@ -318,14 +318,36 @@ def test_chat_and_websocket_authorization_and_broadcast(integration_env):
     assert c2.status_code == 201
     assert c2.json()["id"] == conv_id
 
+    # Raw JWT in query string must be rejected
+    with pytest.raises(Exception):
+        with client.websocket_connect(f"/ws/chat?token={bob_tok}"):
+            pass
+
+    # Helper to acquire single-use WS ticket
+    def _ws_ticket(tok: str) -> str:
+        t_resp = client.post("/api/ws/ticket", headers=_auth_header(tok))
+        assert t_resp.status_code == 200, t_resp.text
+        return t_resp.json()["ticket"]
+
+    # Tickets are strictly single-use
+    reusable_ticket = _ws_ticket(bob_tok)
+    with client.websocket_connect(f"/ws/chat?ticket={reusable_ticket}") as first_ws:
+        first_ws.send_json({"type": "ping"})
+        assert first_ws.receive_json()["type"] == "pong"
+    with pytest.raises(Exception):
+        with client.websocket_connect(f"/ws/chat?ticket={reusable_ticket}"):
+            pass
+
     # Admin (non-member) cannot subscribe to conv_id over WebSocket
-    with client.websocket_connect(f"/ws/chat?token={admin_tok}") as admin_ws:
+    admin_ticket = _ws_ticket(admin_tok)
+    with client.websocket_connect(f"/ws/chat?ticket={admin_ticket}") as admin_ws:
         admin_ws.send_json({"conversation_id": conv_id})
         ws_reply = admin_ws.receive_json()
         assert "error" in ws_reply
 
-    # Bob connects to WS, Alice sends message via REST -> Bob receives real-time event
-    with client.websocket_connect(f"/ws/chat?token={bob_tok}") as bob_ws:
+    # Bob connects to WS via ticket, Alice sends message via REST -> Bob receives real-time event
+    bob_ticket = _ws_ticket(bob_tok)
+    with client.websocket_connect(f"/ws/chat?ticket={bob_ticket}") as bob_ws:
         bob_ws.send_json({"conversation_id": conv_id})
         assert bob_ws.receive_json()["status"] == "subscribed"
 
@@ -340,6 +362,31 @@ def test_chat_and_websocket_authorization_and_broadcast(integration_env):
         received = bob_ws.receive_json()
         assert received["event"] == "message_created"
         assert received["message"]["content"] == "Hello Bob!"
+
+    # Deactivating Bob immediately terminates active WS session and revokes token
+    bob_ticket2 = _ws_ticket(bob_tok)
+    with client.websocket_connect(f"/ws/chat?ticket={bob_ticket2}") as bob_ws2:
+        bob_ws2.send_json({"conversation_id": conv_id})
+        assert bob_ws2.receive_json()["status"] == "subscribed"
+        assert client.patch(f"/api/users/{users['emp2'].id}/active?is_active=false", headers=_auth_header(admin_tok)).status_code == 200
+        with pytest.raises(Exception):
+            bob_ws2.receive_json()
+    assert client.patch(f"/api/users/{users['emp2'].id}/active?is_active=true", headers=_auth_header(admin_tok)).status_code == 200
+
+    # Bob must log in again because deactivation revoked prior tokens
+    time.sleep(0.02)
+    bob_tok = _login(client, "bob@harvik.space", "BobPass123!")
+
+    # Logging out also terminates active WS session for that token
+    bob_ticket3 = _ws_ticket(bob_tok)
+    with client.websocket_connect(f"/ws/chat?ticket={bob_ticket3}") as bob_ws3:
+        bob_ws3.send_json({"type": "ping"})
+        assert bob_ws3.receive_json()["type"] == "pong"
+        assert client.post("/logout", headers=_auth_header(bob_tok)).status_code == 200
+        with pytest.raises(Exception):
+            bob_ws3.receive_json()
+    time.sleep(0.02)
+    bob_tok = _login(client, "bob@harvik.space", "BobPass123!")
 
     # Edit via JSON body & delete
     edit_resp = client.put(
@@ -405,3 +452,425 @@ def test_file_security_upload_download_delete(integration_env):
     # Bob cannot delete Alice's file; Alice can
     assert client.delete(f"/api/files/{file_id}", headers=_auth_header(bob_tok)).status_code == 403
     assert client.delete(f"/api/files/{file_id}", headers=_auth_header(alice_tok)).status_code == 204
+
+
+def test_file_upload_rejects_orphan_ambiguous_and_unauthorized_targets(integration_env):
+    client, users, _, _ = integration_env
+    alice_tok = _login(client, "alice@harvik.space", "AlicePass123!")
+    admin_tok = _login(client, "admin@harvik.space", "AdminPass123!")
+
+    conv = client.post(
+        "/api/conversations",
+        json={"is_group": False, "participant_ids": [users["emp2"].id]},
+        headers=_auth_header(alice_tok),
+    ).json()
+
+    meeting = client.post(
+        "/api/meetings",
+        json={"title": "Design Sync", "participant_ids": [users["emp2"].id]},
+        headers=_auth_header(alice_tok),
+    ).json()
+
+    # Orphan upload (neither conversation_id nor meeting_id) -> 400
+    orphan = client.post(
+        "/api/files/upload",
+        files={"file": ("note.txt", io.BytesIO(b"orphan note"), "text/plain")},
+        headers=_auth_header(alice_tok),
+    )
+    assert orphan.status_code == 400
+
+    # Ambiguous upload (both conversation_id and meeting_id) -> 400
+    both = client.post(
+        "/api/files/upload",
+        data={"conversation_id": str(conv["id"]), "meeting_id": str(meeting["id"])},
+        files={"file": ("note.txt", io.BytesIO(b"ambiguous note"), "text/plain")},
+        headers=_auth_header(alice_tok),
+    )
+    assert both.status_code == 400
+
+    # Non-member upload to conversation or meeting -> 403
+    non_member_conv = client.post(
+        "/api/files/upload",
+        data={"conversation_id": str(conv["id"])},
+        files={"file": ("note.txt", io.BytesIO(b"intrusion"), "text/plain")},
+        headers=_auth_header(admin_tok),
+    )
+    assert non_member_conv.status_code == 403
+
+    non_member_meeting = client.post(
+        "/api/files/upload",
+        data={"meeting_id": str(meeting["id"])},
+        files={"file": ("note.txt", io.BytesIO(b"intrusion"), "text/plain")},
+        headers=_auth_header(admin_tok),
+    )
+    assert non_member_meeting.status_code == 403
+
+    # Authorized upload to meeting succeeds and downloads cleanly
+    ok_meeting = client.post(
+        "/api/files/upload",
+        data={"meeting_id": str(meeting["id"])},
+        files={"file": ("agenda.txt", io.BytesIO(b"meeting agenda"), "text/plain")},
+        headers=_auth_header(alice_tok),
+    )
+    assert ok_meeting.status_code == 201
+    bob_tok = _login(client, "bob@harvik.space", "BobPass123!")
+    assert (
+        client.get(
+            f"/api/files/{ok_meeting.json()['id']}/download",
+            headers=_auth_header(bob_tok),
+        ).status_code
+        == 200
+    )
+
+
+def test_s3_storage_adapter_init_and_async_operations(monkeypatch):
+    import asyncio
+
+    import boto3
+    from botocore.exceptions import ClientError
+
+    from app.storage import S3StorageAdapter
+
+    with pytest.raises(ValueError):
+        S3StorageAdapter(endpoint="", bucket="", region="us-east-1", access_key="", secret_key="")
+
+    captured_calls: list[dict] = []
+    store: dict[str, tuple[bytes, str]] = {}
+
+    class FakeBody:
+        def __init__(self, data: bytes):
+            self._data = data
+            self.closed = False
+
+        def read(self) -> bytes:
+            return self._data
+
+        def close(self) -> None:
+            self.closed = True
+
+    class FakeS3Client:
+        def put_object(self, Bucket: str, Key: str, Body: bytes, ContentType: str) -> None:
+            store[Key] = (Body, ContentType)
+
+        def get_object(self, Bucket: str, Key: str) -> dict:
+            if Key not in store:
+                raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "Not Found"}}, "GetObject")
+            data, ctype = store[Key]
+            return {"Body": FakeBody(data), "ContentType": ctype}
+
+        def head_object(self, Bucket: str, Key: str) -> dict:
+            if Key not in store:
+                raise ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject")
+            return {}
+
+        def delete_object(self, Bucket: str, Key: str) -> None:
+            store.pop(Key, None)
+
+    fake_client = FakeS3Client()
+
+    def fake_boto_client(*args, **kwargs):
+        captured_calls.append({"args": args, "kwargs": kwargs})
+        return fake_client
+
+    monkeypatch.setattr(boto3, "client", fake_boto_client)
+
+    adapter = S3StorageAdapter(
+        endpoint="http://minio:9000",
+        bucket="harvik-files",
+        region=" ",
+        access_key="minioadmin",
+        secret_key="minioadmin",
+    )
+    assert captured_calls[0]["kwargs"]["endpoint_url"] == "http://minio:9000"
+    assert captured_calls[0]["kwargs"]["region_name"] is None
+    assert captured_calls[0]["kwargs"]["config"].s3 == {"addressing_style": "path"}
+
+    async def _exercise() -> None:
+        key = await adapter.upload_file(b"hello-s3", "uuid-file.txt", "text/plain")
+        assert key == "uuid-file.txt"
+        assert await adapter.file_exists(key) is True
+        body, ctype = await adapter.download_file(key)
+        assert body == b"hello-s3"
+        assert ctype == "text/plain"
+        assert await adapter.delete_file(key) is True
+        assert await adapter.file_exists(key) is False
+        with pytest.raises(FileNotFoundError):
+            await adapter.download_file(key)
+
+    asyncio.run(_exercise())
+
+
+def test_conversation_created_ws_and_timestamp_reordering(integration_env):
+    client, users, _, _ = integration_env
+    alice_tok = _login(client, "alice@harvik.space", "AlicePass123!")
+    bob_tok = _login(client, "bob@harvik.space", "BobPass123!")
+
+    # Create first conversation (DM)
+    dm = client.post(
+        "/api/conversations",
+        json={"is_group": False, "participant_ids": [users["emp2"].id]},
+        headers=_auth_header(alice_tok),
+    ).json()
+
+    # Bob connects over WS via single-use ticket before group chat is created
+    ticket_resp = client.post("/api/ws/ticket", headers=_auth_header(bob_tok))
+    assert ticket_resp.status_code == 200
+    bob_ticket = ticket_resp.json()["ticket"]
+
+    with client.websocket_connect(f"/ws/chat?ticket={bob_ticket}") as bob_ws:
+        time.sleep(0.02)
+        grp = client.post(
+            "/api/conversations",
+            json={"name": "Release Room", "is_group": True, "participant_ids": [users["emp2"].id]},
+            headers=_auth_header(alice_tok),
+        )
+        assert grp.status_code == 201
+        grp_id = grp.json()["id"]
+
+        created_evt = bob_ws.receive_json()
+        assert created_evt["event"] == "conversation_created"
+        assert created_evt["conversation_id"] == grp_id
+
+        # Sending a message in DM updates Conversation.updated_at and reorders list above grp
+        time.sleep(0.02)
+        msg_resp = client.post(
+            "/api/messages",
+            json={"conversation_id": dm["id"], "content": "Ping DM", "message_type": "text"},
+            headers=_auth_header(alice_tok),
+        )
+        assert msg_resp.status_code == 201
+
+        msg_evt = bob_ws.receive_json()
+        notif_evt = bob_ws.receive_json()
+        events = {msg_evt["event"], notif_evt["event"]}
+        assert events == {"message_created", "notification"}
+
+    convs = client.get("/api/conversations", headers=_auth_header(bob_tok)).json()
+    assert convs[0]["id"] == dm["id"]
+    assert convs[0]["updated_at"] >= convs[1]["updated_at"]
+
+
+def test_meeting_controls_verify_membership_and_livekit_errors(integration_env, monkeypatch):
+    client, users, _, _ = integration_env
+    alice_tok = _login(client, "alice@harvik.space", "AlicePass123!")
+    bob_tok = _login(client, "bob@harvik.space", "BobPass123!")
+    admin_tok = _login(client, "admin@harvik.space", "AdminPass123!")
+
+    created = client.post(
+        "/api/meetings",
+        json={"title": "Control Plane Sync", "participant_ids": [users["emp2"].id]},
+        headers=_auth_header(alice_tok),
+    )
+    assert created.status_code == 201
+    mid = created.json()["id"]
+
+    # Non-host cannot mute
+    assert (
+        client.post(
+            f"/api/meetings/{mid}/participants/{users['emp1'].id}/mute",
+            json={"muted": True},
+            headers=_auth_header(bob_tok),
+        ).status_code
+        == 403
+    )
+
+    # Host cannot mute non-participant -> 404 before touching LiveKit
+    assert (
+        client.post(
+            f"/api/meetings/{mid}/participants/{users['admin'].id}/mute",
+            json={"muted": True},
+            headers=_auth_header(alice_tok),
+        ).status_code
+        == 404
+    )
+
+    # LiveKit failure on valid participant propagates explicit error status, never fake 200
+    from livekit import api as lk_api
+
+    class FailingRoomClient:
+        async def get_participant(self, _req):
+            raise lk_api.TwirpError("not_found", "participant not in room")
+
+    class FailingLiveKitAPI:
+        def __init__(self, **_kwargs):
+            self.room = FailingRoomClient()
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr(lk_api, "LiveKitAPI", FailingLiveKitAPI)
+    mute_resp = client.post(
+        f"/api/meetings/{mid}/participants/{users['emp2'].id}/mute",
+        json={"muted": True},
+        headers=_auth_header(alice_tok),
+    )
+    assert mute_resp.status_code == 404
+
+    # Transport error maps to 502 Bad Gateway
+    class BrokenRoomClient:
+        async def get_participant(self, _req):
+            raise ConnectionError("livekit offline")
+
+    class BrokenLiveKitAPI:
+        def __init__(self, **_kwargs):
+            self.room = BrokenRoomClient()
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr(lk_api, "LiveKitAPI", BrokenLiveKitAPI)
+    assert (
+        client.post(
+            f"/api/meetings/{mid}/participants/{users['emp2'].id}/mute",
+            json={"muted": True},
+            headers=_auth_header(alice_tok),
+        ).status_code
+        == 502
+    )
+
+    # Ended meeting blocks mute and add/remove participant controls
+    assert client.post(f"/api/meetings/{mid}/end", headers=_auth_header(alice_tok)).status_code == 200
+    assert (
+        client.post(
+            f"/api/meetings/{mid}/participants/{users['emp2'].id}/mute",
+            json={"muted": True},
+            headers=_auth_header(alice_tok),
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            f"/api/meetings/{mid}/participants",
+            json={"user_id": users["admin"].id},
+            headers=_auth_header(alice_tok),
+        ).status_code
+        == 400
+    )
+    assert (
+        client.delete(
+            f"/api/meetings/{mid}/participants/{users['emp2'].id}",
+            headers=_auth_header(admin_tok),
+        ).status_code
+        == 403
+    )
+    assert (
+        client.delete(
+            f"/api/meetings/{mid}/participants/{users['emp2'].id}",
+            headers=_auth_header(alice_tok),
+        ).status_code
+        == 400
+    )
+
+
+def test_input_validation_whitespace_timezone_and_partial_meeting_update(integration_env):
+    client, users, _, _ = integration_env
+    alice_tok = _login(client, "alice@harvik.space", "AlicePass123!")
+    admin_tok = _login(client, "admin@harvik.space", "AdminPass123!")
+
+    # Whitespace-only full_name rejected (422) on creation and profile update
+    assert (
+        client.post(
+            "/api/users",
+            json={
+                "full_name": "   \t ",
+                "email": "blankname@harvik.space",
+                "password": "ValidPassword123!",
+                "role": "EMPLOYEE",
+            },
+            headers=_auth_header(admin_tok),
+        ).status_code
+        == 422
+    )
+    assert (
+        client.put(
+            "/api/user/profile",
+            json={"full_name": "   "},
+            headers=_auth_header(alice_tok),
+        ).status_code
+        == 422
+    )
+
+    # User creation with is_active=False creates inactive user directly
+    inactive_resp = client.post(
+        "/api/users",
+        json={
+            "full_name": "Disabled Hire",
+            "email": "disabled_hire@harvik.space",
+            "password": "ValidPassword123!",
+            "role": "EMPLOYEE",
+            "is_active": False,
+        },
+        headers=_auth_header(admin_tok),
+    )
+    assert inactive_resp.status_code == 201
+    assert inactive_resp.json()["is_active"] is False
+
+    # Whitespace-only meeting title or invalid IANA timezone rejected (422)
+    assert (
+        client.post(
+            "/api/meetings",
+            json={"title": "   ", "timezone_name": "UTC"},
+            headers=_auth_header(alice_tok),
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/meetings",
+            json={"title": "Valid Title", "timezone_name": "Invalid/Mars_City"},
+            headers=_auth_header(alice_tok),
+        ).status_code
+        == 422
+    )
+
+    # Valid meeting with IANA timezone and scheduled start/end
+    created = client.post(
+        "/api/meetings",
+        json={
+            "title": "  TZ Check  ",
+            "scheduled_start": "2027-01-10T10:00:00Z",
+            "scheduled_end": "2027-01-10T11:00:00Z",
+            "timezone_name": "America/New_York",
+        },
+        headers=_auth_header(alice_tok),
+    )
+    assert created.status_code == 201
+    assert created.json()["title"] == "TZ Check"
+    mid = created.json()["id"]
+
+    # Partial update with scheduled_end <= existing scheduled_start -> 422
+    assert (
+        client.put(
+            f"/api/meetings/{mid}",
+            json={"scheduled_end": "2027-01-10T09:00:00Z"},
+            headers=_auth_header(alice_tok),
+        ).status_code
+        == 422
+    )
+    assert (
+        client.put(
+            f"/api/meetings/{mid}",
+            json={"timezone_name": "Not/ATimezone"},
+            headers=_auth_header(alice_tok),
+        ).status_code
+        == 422
+    )
+
+    # Whitespace-only chat message rejected (422)
+    conv = client.post(
+        "/api/conversations",
+        json={"is_group": False, "participant_ids": [users["emp2"].id]},
+        headers=_auth_header(alice_tok),
+    ).json()
+    assert (
+        client.post(
+            "/api/messages",
+            json={"conversation_id": conv["id"], "content": "   \n ", "message_type": "text"},
+            headers=_auth_header(alice_tok),
+        ).status_code
+        == 422
+    )
+
+
+
+

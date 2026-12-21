@@ -1,11 +1,11 @@
 """Authentication utilities and routes for harvik_space."""
 
+import secrets
 import time
 import uuid
 from typing import Optional
 
 import jwt
-from argon2 import PasswordHasher
 from fastapi import Depends, FastAPI, Form, Header, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from jwt.exceptions import PyJWTError
@@ -18,12 +18,13 @@ from app.redis_client import (
     is_token_revoked,
     revoke_token_jti,
     revoke_user_tokens,
+    store_ws_ticket,
 )
-from app.schemas import UserPasswordChange, UserResponse, UserUpdate
+from app.schemas import UserPasswordChange, UserResponse, UserUpdate, WsTicketResponse
 from app.services import user_service
 from app.services.audit_service import create_audit_log
+from app.websocket import manager
 
-password_hasher = PasswordHasher()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
 
 
@@ -49,14 +50,6 @@ def verify_token(token: str) -> Optional[dict]:
         return payload
     except PyJWTError:
         return None
-
-
-def authenticate_user_password(password: str, hashed_password: str) -> bool:
-    """Verify a password against the hashed password."""
-    try:
-        return password_hasher.verify(hashed_password, password)
-    except Exception:
-        return False
 
 
 def authenticate_user_credentials(db: Session, email: str, password: str) -> Optional[User]:
@@ -181,7 +174,7 @@ def include_auth_routes(app: FastAPI) -> None:
         authorization: Optional[str] = Header(default=None),
         db: Session = Depends(get_db),
     ):
-        """Logout endpoint - revokes current token in Redis if provided."""
+        """Logout endpoint - revokes current token in Redis and disconnects its WebSockets."""
         client_ip = request.client.host if request.client else "unknown"
         if authorization and authorization.lower().startswith("bearer "):
             token = authorization.split(" ", 1)[1].strip()
@@ -193,6 +186,8 @@ def include_auth_routes(app: FastAPI) -> None:
                     actor_id = int(sub_val) if isinstance(sub_val, (str, int)) else None
                 except (ValueError, TypeError):
                     actor_id = None
+                if actor_id is not None:
+                    manager.dispatch_revocation(actor_id, jti=str(payload["jti"]))
                 create_audit_log(
                     db,
                     actor_id=actor_id,
@@ -202,6 +197,40 @@ def include_auth_routes(app: FastAPI) -> None:
                     ip_address=client_ip,
                 )
         return {"message": "Successfully logged out"}
+
+    @app.post("/api/ws/ticket", response_model=WsTicketResponse)
+    async def create_ws_ticket(
+        request: Request,
+        token: str = Depends(oauth2_scheme),
+        current_user: User = Depends(get_current_active_user),
+    ):
+        """Issue a short-lived single-use WebSocket ticket so JWTs never appear in URLs."""
+        client_ip = request.client.host if request.client else "unknown"
+        if not check_rate_limit(
+            "ws_ticket",
+            f"{current_user.id}:{client_ip}",
+            settings.rate_limit_token_max,
+            settings.rate_limit_token_window,
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many WebSocket ticket requests. Please wait and try again.",
+            )
+        payload = verify_token(token)
+        if not payload:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Could not validate credentials",
+            )
+        ticket = secrets.token_urlsafe(32)
+        store_ws_ticket(
+            ticket=ticket,
+            user_id=current_user.id,
+            jti=payload.get("jti"),
+            iat=payload.get("iat"),
+            ttl_seconds=30,
+        )
+        return WsTicketResponse(ticket=ticket, expires_in=30)
 
     @app.get("/api/user/profile", response_model=UserResponse)
     async def get_user_profile(
@@ -226,9 +255,10 @@ def include_auth_routes(app: FastAPI) -> None:
         current_user: User = Depends(get_current_active_user),
         db: Session = Depends(get_db),
     ):
-        """Change the current user's password and revoke older tokens."""
+        """Change the current user's password, revoke older tokens, and disconnect WebSockets."""
         user_service.change_user_password(db, current_user, password_data)
         revoke_user_tokens(current_user.id)
+        manager.dispatch_revocation(current_user.id)
         client_ip = request.client.host if request.client else "unknown"
         create_audit_log(
             db,

@@ -46,6 +46,8 @@ def create_message(
     db.add(message)
     db.flush()
 
+    conversation.updated_at = datetime.now(timezone.utc)
+
     participants = (
         db.query(ConversationParticipant)
         .filter(

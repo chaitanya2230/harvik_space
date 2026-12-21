@@ -3,15 +3,19 @@
 import asyncio
 import json
 import logging
-from typing import Any, Dict, Set
+import uuid
+from typing import Any, Dict, Optional, Set
 
-import jwt
 from fastapi import WebSocket, WebSocketDisconnect, status
-from jwt.exceptions import PyJWTError
 
 from app.config import settings
 from app.database import SessionLocal, User
-from app.redis_client import PUBSUB_CHANNEL, is_token_revoked, publish_ws_event
+from app.redis_client import (
+    PUBSUB_CHANNEL,
+    consume_ws_ticket,
+    is_token_revoked,
+    publish_ws_event,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -21,20 +25,40 @@ class ConnectionManager:
 
     def __init__(self) -> None:
         self.active_connections: Dict[int, Set[WebSocket]] = {}
+        self.socket_auth: Dict[WebSocket, dict[str, Any]] = {}
         self.conversation_subscribers: Dict[int, Set[int]] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
+        self.instance_id: str = uuid.uuid4().hex
 
-    async def connect(self, websocket: WebSocket, user_id: int) -> None:
+    def set_event_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Register the main application event loop for sync-to-async dispatch."""
+        self._loop = loop
+
+    def publish_cross_worker(self, event: dict[str, Any]) -> bool:
+        """Publish an event to Redis Pub/Sub tagged with this worker's instance ID."""
+        tagged = dict(event)
+        tagged["origin_instance_id"] = self.instance_id
+        return publish_ws_event(tagged)
+
+    async def connect(
+        self,
+        websocket: WebSocket,
+        user_id: int,
+        jti: Optional[str] = None,
+        iat: Optional[float] = None,
+    ) -> None:
         """Accept a WebSocket connection and register it for a user."""
         self._loop = asyncio.get_running_loop()
         await websocket.accept()
         if user_id not in self.active_connections:
             self.active_connections[user_id] = set()
         self.active_connections[user_id].add(websocket)
+        self.socket_auth[websocket] = {"user_id": user_id, "jti": jti, "iat": iat}
         logger.info("WebSocket connected user_id=%s", user_id)
 
     def disconnect(self, websocket: WebSocket, user_id: int) -> None:
         """Remove a WebSocket connection for a user."""
+        self.socket_auth.pop(websocket, None)
         if user_id in self.active_connections:
             self.active_connections[user_id].discard(websocket)
             if not self.active_connections[user_id]:
@@ -44,6 +68,44 @@ class ConnectionManager:
                     if not self.conversation_subscribers[conv_id]:
                         del self.conversation_subscribers[conv_id]
         logger.info("WebSocket disconnected user_id=%s", user_id)
+
+    async def disconnect_user(
+        self,
+        user_id: int,
+        jti: Optional[str] = None,
+        code: int = status.WS_1008_POLICY_VIOLATION,
+        reason: str = "Session revoked",
+    ) -> None:
+        """Close active WebSocket connections for a user (optionally filtered by JWT jti)."""
+        connections = list(self.active_connections.get(user_id, set()))
+        for connection in connections:
+            auth_meta = self.socket_auth.get(connection, {})
+            if jti is not None and auth_meta.get("jti") != jti:
+                continue
+            self.disconnect(connection, user_id)
+            try:
+                await connection.close(code=code, reason=reason)
+            except Exception:
+                pass
+
+    def dispatch_revocation(self, user_id: int, jti: Optional[str] = None) -> None:
+        """Disconnect matching sockets locally and broadcast revocation over Redis Pub/Sub."""
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(self.disconnect_user(user_id, jti=jti))
+        except RuntimeError:
+            if self._loop and self._loop.is_running():
+                asyncio.run_coroutine_threadsafe(
+                    self.disconnect_user(user_id, jti=jti),
+                    self._loop,
+                )
+        self.publish_cross_worker(
+            {
+                "kind": "revoke_ws",
+                "user_id": user_id,
+                "jti": jti,
+            }
+        )
 
     async def send_personal_message(self, message: dict[str, Any], user_id: int) -> None:
         """Send a JSON message to all local connections of a specific user."""
@@ -66,13 +128,6 @@ class ConnectionManager:
             self.conversation_subscribers[conversation_id] = set()
         self.conversation_subscribers[conversation_id].add(user_id)
 
-    def unsubscribe_from_conversation(self, conversation_id: int, user_id: int) -> None:
-        """Remove a user's subscription to a conversation."""
-        if conversation_id in self.conversation_subscribers:
-            self.conversation_subscribers[conversation_id].discard(user_id)
-            if not self.conversation_subscribers[conversation_id]:
-                del self.conversation_subscribers[conversation_id]
-
     async def broadcast_to_users(
         self,
         user_ids: list[int],
@@ -83,19 +138,6 @@ class ConnectionManager:
         target_ids = [uid for uid in set(user_ids) if uid != exclude_user_id]
         for uid in target_ids:
             await self.send_personal_message(message, uid)
-
-    async def broadcast_to_conversation(
-        self,
-        conversation_id: int,
-        message: dict[str, Any],
-        exclude_user_id: int | None = None,
-    ) -> None:
-        """Broadcast a message to all locally subscribed users in a conversation."""
-        subscribers = list(self.conversation_subscribers.get(conversation_id, set()))
-        for user_id in subscribers:
-            if exclude_user_id is not None and user_id == exclude_user_id:
-                continue
-            await self.send_personal_message(message, user_id)
 
     def dispatch_from_sync(self, event: dict[str, Any]) -> None:
         """Schedule an event delivery from synchronous code safely without creating new loops."""
@@ -111,7 +153,7 @@ class ConnectionManager:
                     self.send_personal_message(event["payload"], int(target_user_id)),
                     self._loop,
                 )
-        publish_ws_event(event)
+        self.publish_cross_worker(event)
 
 
 manager = ConnectionManager()
@@ -142,6 +184,8 @@ async def redis_pubsub_listener() -> None:
                     continue
                 try:
                     event = json.loads(raw["data"])
+                    if event.get("origin_instance_id") == manager.instance_id:
+                        continue
                     if event.get("kind") == "personal" and event.get("target_user_id") is not None:
                         await manager.send_personal_message(
                             event["payload"], int(event["target_user_id"])
@@ -151,6 +195,11 @@ async def redis_pubsub_listener() -> None:
                             [int(uid) for uid in event["user_ids"]],
                             event["payload"],
                             exclude_user_id=event.get("exclude_user_id"),
+                        )
+                    elif event.get("kind") == "revoke_ws" and event.get("user_id") is not None:
+                        await manager.disconnect_user(
+                            int(event["user_id"]),
+                            jti=event.get("jti"),
                         )
                 except Exception as exc:
                     logger.warning("Malformed Redis pubsub event: %s", exc)
@@ -173,25 +222,27 @@ async def redis_pubsub_listener() -> None:
 
 async def get_ws_current_user(
     websocket: WebSocket,
-    token: str | None = None,
-) -> int:
-    """Extract and verify the current user from a WebSocket query parameter token."""
-    if not token:
+    ticket: str | None = None,
+) -> tuple[int, Optional[str], Optional[float]]:
+    """Consume a single-use WebSocket ticket and verify active non-revoked user."""
+    if not ticket:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        raise WebSocketDisconnect(code=status.WS_1008_POLICY_VIOLATION)
+
+    ticket_data = consume_ws_ticket(ticket)
+    if not ticket_data or ticket_data.get("user_id") is None:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         raise WebSocketDisconnect(code=status.WS_1008_POLICY_VIOLATION)
 
     try:
-        payload = jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
-        raw_sub = payload.get("sub")
-        if raw_sub is None:
-            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-            raise WebSocketDisconnect(code=status.WS_1008_POLICY_VIOLATION)
-        user_id = int(raw_sub)
-    except (PyJWTError, ValueError, TypeError):
+        user_id = int(ticket_data["user_id"])
+    except (ValueError, TypeError):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         raise WebSocketDisconnect(code=status.WS_1008_POLICY_VIOLATION)
 
-    if is_token_revoked(payload.get("jti"), user_id, payload.get("iat")):
+    jti = ticket_data.get("jti")
+    iat = ticket_data.get("iat")
+    if is_token_revoked(jti, user_id, iat):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         raise WebSocketDisconnect(code=status.WS_1008_POLICY_VIOLATION)
 
@@ -201,6 +252,18 @@ async def get_ws_current_user(
         if user is None or not user.is_active:
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             raise WebSocketDisconnect(code=status.WS_1008_POLICY_VIOLATION)
-        return user_id
+        return user_id, jti, iat
+    finally:
+        db.close()
+
+
+def is_ws_session_active(user_id: int, jti: Optional[str], iat: Optional[float]) -> bool:
+    """Re-verify that a connected WebSocket session's user and token are still active."""
+    if is_token_revoked(jti, user_id, iat):
+        return False
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.id == user_id).first()
+        return user is not None and bool(user.is_active)
     finally:
         db.close()

@@ -3,22 +3,38 @@ node_modules/
 /.pnp
 .pnp.js
 
-# Python
+# Python & virtual environments
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+ENV/
 
-# Testing
+# Tooling & build caches
 coverage/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.vite/
+.cache/
 
 # Production builds
 dist/
+frontend/dist/
 build/
 
-# Runtime slack
-.env.local
-.env.*.local
+# Environment & secret files (preserve .env.example templates)
+.env
+.env.*
+!.env.example
+!frontend/.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
 
 # Vercel
 .vercel
@@ -26,13 +42,19 @@ build/
 # Docker
 .dockerinit
 
-# Local .env file should not be committed
-.env
-.env.test
-.env.*.test
+# Databases, logs & temporary files
+*.db
+*.sqlite
+*.sqlite3
+*.log
+logs/
+tmp/
+temp/
+*.tmp
 
 # Test credentials and local storage should not be committed
 TEST_ACCOUNT_CREDENTIALS.md
+storage/
 backend/storage/
 backend/test_storage/
 backups/

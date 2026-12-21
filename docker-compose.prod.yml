@@ -37,8 +37,33 @@ services:
       - SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set in production .env}
       - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:?LIVEKIT_API_KEY must be set in production .env}
       - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET must be set in production .env}
+      - LIVEKIT_PUBLIC_URL=${LIVEKIT_PUBLIC_URL:-wss://${HARVIK_DOMAIN}/livekit}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in production .env}
       - REDIS_PASSWORD=${REDIS_PASSWORD:?REDIS_PASSWORD must be set in production .env}
+
+  livekit:
+    # Terminate HTTP/WSS signaling strictly behind Caddy (:443/livekit/*); expose media ICE ports only
+    command: !reset []
+    ports: !reset
+      - "7881:7881"
+      - "7882:7882/udp"
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?LIVEKIT_API_KEY must be set in production .env}: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET must be set in production .env}"
+      LIVEKIT_CONFIG: |
+        port: 7880
+        log_level: info
+        rtc:
+          tcp_port: 7881
+          udp_port: 7882
+          use_external_ip: true
+          turn_servers:
+            - host: ${TURN_REALM:-${HARVIK_DOMAIN}}
+              port: 3478
+              protocol: udp
+              secret: ${TURN_SECRET:?TURN_SECRET must be set in production .env}
+        room:
+          empty_timeout: 300
+          departure_timeout: 20
 
   postgres:
     ports: !reset []
@@ -50,8 +75,24 @@ services:
     image: coturn/coturn:4.6-alpine
     profiles: ["turn"]
     network_mode: host
-    volumes:
-      - ./deploy/coturn.conf.example:/etc/coturn/turnserver.conf:ro
+    environment:
+      - TURN_REALM=${TURN_REALM:-${HARVIK_DOMAIN:?HARVIK_DOMAIN must be set}}
+      - TURN_SECRET=${TURN_SECRET:?TURN_SECRET must be set in production .env}
+    command:
+      - "-n"
+      - "--listening-port=3478"
+      - "--tls-listening-port=5349"
+      - "--fingerprint"
+      - "--use-auth-secret"
+      - "--static-auth-secret=${TURN_SECRET}"
+      - "--realm=${TURN_REALM:-${HARVIK_DOMAIN}}"
+      - "--total-quota=100"
+      - "--stale-nonce=600"
+      - "--no-multicast-peers"
+      - "--no-loopback-peers"
+      - "--denied-peer-ip=10.0.0.0-10.255.255.255"
+      - "--denied-peer-ip=172.16.0.0-172.31.255.255"
+      - "--denied-peer-ip=192.168.0.0-192.168.255.255"
     restart: unless-stopped
 
 volumes:

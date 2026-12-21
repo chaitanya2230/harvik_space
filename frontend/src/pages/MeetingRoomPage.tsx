@@ -1,5 +1,3 @@
-/** Meeting room page - real LiveKit WebRTC conference with controls, screen share, in-meeting chat, reactions, and host controls. */
-
 import React, { useCallback, useEffect, useRef, useState } from "react"
 import { useSelector } from "react-redux"
 import { useLocation, useNavigate, useParams } from "react-router-dom"
@@ -11,13 +9,30 @@ import {
   Track,
   VideoPresets,
 } from "livekit-client"
+import {
+  Hand,
+  LayoutGrid,
+  Loader2,
+  MessageSquare,
+  Mic,
+  MicOff,
+  MonitorOff,
+  MonitorUp,
+  PhoneOff,
+  Send,
+  ThumbsUp,
+  Users,
+  Video,
+  VideoOff,
+  X,
+} from "lucide-react"
 
 import ParticipantList, { LiveParticipantSummary } from "@/components/ParticipantList"
-import { Button } from "@/components/ui/button"
-import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import { Button, ConfirmDialog } from "@/components/ui"
 import VideoGrid, { VideoTileData } from "@/components/VideoGrid"
 import { apiClient, extractApiError, MeetingItem } from "@/lib/api"
 import { RootState } from "@/redux/store"
+import { cn } from "@/lib/utils"
 
 interface MeetingRoomState {
   token: string
@@ -103,6 +118,13 @@ function MeetingRoomPage() {
 
     setTiles(nextTiles)
     setParticipantSummaries(nextSummaries)
+
+    const localCamPub = room.localParticipant.getTrackPublication(Track.Source.Camera)
+    const localMicPub = room.localParticipant.getTrackPublication(Track.Source.Microphone)
+    const localScreenPub = room.localParticipant.getTrackPublication(Track.Source.ScreenShare)
+    setCamEnabled(Boolean(localCamPub && !localCamPub.isMuted))
+    setMicEnabled(Boolean(localMicPub && !localMicPub.isMuted))
+    setScreenSharing(Boolean(localScreenPub && !localScreenPub.isMuted))
   }, [])
 
   useEffect(() => {
@@ -126,8 +148,9 @@ function MeetingRoomPage() {
 
     const connectRoom = async () => {
       try {
-        let token = initialState?.token
-        let livekitUrl = initialState?.livekitUrl
+        const useInitialToken = reconnectNonce === 0
+        let token = useInitialToken ? initialState?.token : undefined
+        let livekitUrl = useInitialToken ? initialState?.livekitUrl : undefined
         let hostFlag = initialState?.isHost ?? false
         let title = initialState?.meetingTitle || "Meeting"
 
@@ -165,6 +188,8 @@ function MeetingRoomPage() {
           })
           .on(RoomEvent.ParticipantConnected, refresh)
           .on(RoomEvent.ParticipantDisconnected, refresh)
+          .on(RoomEvent.TrackPublished, refresh)
+          .on(RoomEvent.TrackUnpublished, refresh)
           .on(RoomEvent.TrackSubscribed, refresh)
           .on(RoomEvent.TrackUnsubscribed, refresh)
           .on(RoomEvent.TrackMuted, refresh)
@@ -255,7 +280,7 @@ function MeetingRoomPage() {
       }
     }
 
-    connectRoom()
+    void connectRoom()
 
     return () => {
       cancelled = true
@@ -263,13 +288,13 @@ function MeetingRoomPage() {
         window.clearTimeout(reactionTimerRef.current)
         reactionTimerRef.current = null
       }
-      room.disconnect()
+      void room.disconnect()
       roomRef.current = null
     }
   }, [meetingIdNum, reconnectNonce])
 
   const handleLeave = async () => {
-    roomRef.current?.disconnect()
+    void roomRef.current?.disconnect()
     if (Number.isFinite(meetingIdNum)) {
       await apiClient.post(`/api/meetings/${meetingIdNum}/leave`).catch(() => {})
     }
@@ -283,7 +308,7 @@ function MeetingRoomPage() {
   const executeEndMeeting = async () => {
     try {
       await apiClient.post(`/api/meetings/${meetingIdNum}/end`)
-      roomRef.current?.disconnect()
+      void roomRef.current?.disconnect()
       navigate("/meetings")
     } catch (err) {
       setError(extractApiError(err, "Failed to end meeting"))
@@ -378,10 +403,10 @@ function MeetingRoomPage() {
 
   if (connState === "connecting") {
     return (
-      <div className="min-h-screen bg-gray-900 text-white flex items-center justify-center">
-        <div className="text-center">
-          <div className="inline-block animate-spin rounded-full h-10 w-10 border-b-2 border-white" />
-          <p className="mt-3 text-sm text-gray-300">Connecting to LiveKit media server...</p>
+      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <Loader2 className="h-8 w-8 animate-spin text-blue-500" aria-hidden="true" />
+          <p className="text-sm text-slate-300">Connecting to LiveKit media server...</p>
         </div>
       </div>
     )
@@ -389,10 +414,10 @@ function MeetingRoomPage() {
 
   if (connState === "failed" && error) {
     return (
-      <div className="min-h-screen bg-gray-900 flex items-center justify-center p-4">
-        <div className="bg-white p-6 rounded-xl max-w-md w-full space-y-4">
-          <h2 className="text-lg font-bold text-gray-900">Unable to Join Meeting</h2>
-          <div role="alert" className="p-3 rounded bg-red-50 text-red-800 text-sm">
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
+        <div className="bg-white p-6 rounded-2xl border border-slate-200 max-w-md w-full space-y-4 shadow-overlay">
+          <h2 className="text-lg font-semibold text-slate-900">Unable to Join Meeting</h2>
+          <div role="alert" className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-sm">
             {error}
           </div>
           <Button onClick={() => navigate("/meetings")} className="w-full">
@@ -404,29 +429,41 @@ function MeetingRoomPage() {
   }
 
   return (
-    <div className="h-screen bg-gray-900 flex flex-col text-white overflow-hidden">
-      <header className="bg-gray-800 border-b border-gray-700 px-4 py-3 flex items-center justify-between gap-3">
+    <div className="h-screen bg-slate-950 flex flex-col text-white overflow-hidden">
+      <header className="bg-slate-900 border-b border-slate-800 px-4 py-3 flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
-          <h1 className="text-base md:text-lg font-bold truncate">{roomTitle}</h1>
+          <h1 className="text-sm sm:text-base font-semibold truncate">{roomTitle}</h1>
           <span
-            className={`px-2 py-0.5 rounded-full text-xs capitalize ${
+            className={cn(
+              "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium capitalize",
               connState === "connected"
-                ? "bg-green-900/60 text-green-300"
+                ? "bg-emerald-950 text-emerald-300 border border-emerald-800"
                 : connState === "reconnecting"
-                ? "bg-amber-900/60 text-amber-300"
-                : "bg-red-900/60 text-red-300"
-            }`}
+                ? "bg-amber-950 text-amber-300 border border-amber-800"
+                : "bg-rose-950 text-rose-300 border border-rose-800"
+            )}
           >
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full",
+                connState === "connected"
+                  ? "bg-emerald-400"
+                  : connState === "reconnecting"
+                  ? "bg-amber-400"
+                  : "bg-rose-400"
+              )}
+            />
             {connState}
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setLayoutMode((m) => (m === "gallery" ? "speaker" : "gallery"))}
-            className="px-3 py-1.5 rounded-md bg-gray-700 hover:bg-gray-600 text-xs font-medium"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium transition-colors"
           >
+            <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
             {layoutMode === "gallery" ? "Speaker View" : "Gallery View"}
           </button>
           {isHost && (
@@ -435,13 +472,14 @@ function MeetingRoomPage() {
             </Button>
           )}
           <Button onClick={handleLeave} variant="destructive" size="sm">
+            <PhoneOff className="h-3.5 w-3.5" aria-hidden="true" />
             Leave
           </Button>
         </div>
       </header>
 
       {error && (
-        <div className="bg-red-900/80 text-red-100 text-xs px-4 py-2 flex items-center justify-between">
+        <div className="bg-rose-950/90 border-b border-rose-800 text-rose-100 text-xs px-4 py-2 flex items-center justify-between">
           <span>{error}</span>
           <button type="button" onClick={() => setError(null)} className="underline ml-4">
             Dismiss
@@ -450,7 +488,7 @@ function MeetingRoomPage() {
       )}
 
       {reactionBanner && (
-        <div className="bg-primary/90 text-white text-xs text-center py-1.5 font-medium">
+        <div className="bg-blue-600/95 text-white text-xs text-center py-1.5 font-medium">
           {reactionBanner}
         </div>
       )}
@@ -458,14 +496,14 @@ function MeetingRoomPage() {
       {connState === "disconnected" && (
         <div
           role="alert"
-          className="bg-amber-950/90 border-b border-amber-700 text-amber-100 text-xs px-4 py-2.5 flex flex-wrap items-center justify-between gap-3"
+          className="bg-amber-950/95 border-b border-amber-800 text-amber-100 text-xs px-4 py-2.5 flex flex-wrap items-center justify-between gap-3"
         >
           <span>You were disconnected from the meeting room.</span>
           <div className="flex items-center gap-2">
             <Button
               size="sm"
               variant="outline"
-              className="text-gray-900 bg-white hover:bg-gray-100"
+              className="text-slate-900 bg-white hover:bg-slate-100 border-0"
               onClick={() => {
                 setError(null)
                 setConnState("connecting")
@@ -490,48 +528,49 @@ function MeetingRoomPage() {
           <ParticipantList
             participants={participantSummaries}
             isHost={isHost}
-            onMuteParticipant={handleMuteParticipant}
+            onMuteParticipant={(id) => void handleMuteParticipant(id)}
             onRemoveParticipant={handleRemoveParticipant}
           />
         )}
 
         {sidePanel === "chat" && (
-          <aside className="w-80 bg-gray-800 border-l border-gray-700 flex flex-col h-full">
-            <div className="p-3 border-b border-gray-700 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-white">In-Meeting Chat</h3>
+          <aside className="w-72 sm:w-80 bg-slate-900 border-l border-slate-800 flex flex-col h-full shrink-0">
+            <div className="p-3.5 border-b border-slate-800 flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-white">In-Meeting Chat</h3>
               <button
                 type="button"
                 onClick={() => setSidePanel(null)}
                 aria-label="Close in-meeting chat"
-                className="text-xs text-gray-400 hover:text-white"
+                className="p-1 rounded-md text-slate-400 hover:bg-slate-800 hover:text-white"
               >
-                ✕
+                <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto p-3 space-y-2">
+            <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
               {chatMessages.length === 0 ? (
-                <p className="text-xs text-gray-400 text-center mt-8">No messages yet.</p>
+                <p className="text-xs text-slate-400 text-center mt-10">No messages yet.</p>
               ) : (
                 chatMessages.map((msg) => (
-                  <div key={msg.id} className="bg-gray-700/60 rounded-lg p-2 text-xs">
-                    <div className="flex justify-between text-gray-400 mb-0.5">
-                      <span className="font-semibold text-gray-200">{msg.sender}</span>
-                      <span>{msg.timestamp}</span>
+                  <div key={msg.id} className="bg-slate-800/80 border border-slate-700/60 rounded-lg p-2.5 text-xs">
+                    <div className="flex justify-between text-slate-400 mb-1">
+                      <span className="font-semibold text-slate-200">{msg.sender}</span>
+                      <span className="tabular-nums">{msg.timestamp}</span>
                     </div>
-                    <p className="text-white break-words">{msg.text}</p>
+                    <p className="text-white break-words leading-relaxed">{msg.text}</p>
                   </div>
                 ))
               )}
             </div>
-            <form onSubmit={handleSendChat} className="p-3 border-t border-gray-700 flex gap-2">
+            <form onSubmit={handleSendChat} className="p-3 border-t border-slate-800 flex gap-2">
               <input
                 type="text"
                 value={chatDraft}
                 onChange={(e) => setChatDraft(e.target.value)}
                 placeholder="Message room..."
-                className="flex-1 px-2.5 py-1.5 rounded bg-gray-900 border border-gray-700 text-xs text-white"
+                className="flex-1 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
               />
               <Button type="submit" size="sm">
+                <Send className="h-3.5 w-3.5" aria-hidden="true" />
                 Send
               </Button>
             </form>
@@ -539,53 +578,79 @@ function MeetingRoomPage() {
         )}
       </div>
 
-      <footer className="bg-gray-800 border-t border-gray-700 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+      <footer className="bg-slate-900 border-t border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={handleToggleMic}
+            onClick={() => void handleToggleMic()}
             aria-label={micEnabled ? "Mute microphone" : "Unmute microphone"}
-            className={`px-3 py-2 rounded-md text-xs font-medium ${
-              micEnabled ? "bg-gray-700 hover:bg-gray-600" : "bg-red-600 hover:bg-red-700"
-            }`}
+            className={cn(
+              "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium transition-colors",
+              micEnabled
+                ? "bg-slate-800 hover:bg-slate-700 text-white border border-slate-700"
+                : "bg-rose-600 hover:bg-rose-700 text-white"
+            )}
           >
-            {micEnabled ? "🎤 Mic On" : "🔇 Muted"}
+            {micEnabled ? (
+              <Mic className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {micEnabled ? "Mic On" : "Muted"}
           </button>
           <button
             type="button"
-            onClick={handleToggleCamera}
+            onClick={() => void handleToggleCamera()}
             aria-label={camEnabled ? "Turn off camera" : "Turn on camera"}
-            className={`px-3 py-2 rounded-md text-xs font-medium ${
-              camEnabled ? "bg-gray-700 hover:bg-gray-600" : "bg-red-600 hover:bg-red-700"
-            }`}
+            className={cn(
+              "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium transition-colors",
+              camEnabled
+                ? "bg-slate-800 hover:bg-slate-700 text-white border border-slate-700"
+                : "bg-rose-600 hover:bg-rose-700 text-white"
+            )}
           >
-            {camEnabled ? "📹 Cam On" : "🚫 Cam Off"}
+            {camEnabled ? (
+              <Video className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <VideoOff className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {camEnabled ? "Cam On" : "Cam Off"}
           </button>
           <button
             type="button"
-            onClick={handleToggleScreenShare}
+            onClick={() => void handleToggleScreenShare()}
             aria-label={screenSharing ? "Stop screen share" : "Share screen"}
-            className={`px-3 py-2 rounded-md text-xs font-medium ${
-              screenSharing ? "bg-primary text-white" : "bg-gray-700 hover:bg-gray-600"
-            }`}
+            className={cn(
+              "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium transition-colors",
+              screenSharing
+                ? "bg-blue-600 text-white"
+                : "bg-slate-800 hover:bg-slate-700 text-white border border-slate-700"
+            )}
           >
-            {screenSharing ? "🖥️ Stop Share" : "🖥️ Share Screen"}
+            {screenSharing ? (
+              <MonitorOff className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <MonitorUp className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {screenSharing ? "Stop Share" : "Share Screen"}
           </button>
           <button
             type="button"
-            onClick={() => sendDataPacket("reaction", "👍")}
+            onClick={() => void sendDataPacket("reaction", "👍")}
             aria-label="Send thumbs up reaction"
-            className="px-2.5 py-2 rounded-md bg-gray-700 hover:bg-gray-600 text-xs"
+            className="inline-flex items-center justify-center p-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition-colors"
+            title="Thumbs up"
           >
-            👍
+            <ThumbsUp className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
           <button
             type="button"
-            onClick={() => sendDataPacket("reaction", "✋")}
+            onClick={() => void sendDataPacket("reaction", "✋")}
             aria-label="Raise hand"
-            className="px-2.5 py-2 rounded-md bg-gray-700 hover:bg-gray-600 text-xs"
+            className="inline-flex items-center justify-center p-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition-colors"
+            title="Raise hand"
           >
-            ✋
+            <Hand className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
 
@@ -595,20 +660,28 @@ function MeetingRoomPage() {
             onClick={() =>
               setSidePanel((p) => (p === "participants" ? null : "participants"))
             }
-            className={`px-3 py-2 rounded-md text-xs font-medium ${
-              sidePanel === "participants" ? "bg-primary" : "bg-gray-700 hover:bg-gray-600"
-            }`}
+            className={cn(
+              "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium transition-colors",
+              sidePanel === "participants"
+                ? "bg-blue-600 text-white"
+                : "bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
+            )}
           >
-            👥 Participants ({participantSummaries.length})
+            <Users className="h-3.5 w-3.5" aria-hidden="true" />
+            Participants ({participantSummaries.length})
           </button>
           <button
             type="button"
             onClick={() => setSidePanel((p) => (p === "chat" ? null : "chat"))}
-            className={`px-3 py-2 rounded-md text-xs font-medium ${
-              sidePanel === "chat" ? "bg-primary" : "bg-gray-700 hover:bg-gray-600"
-            }`}
+            className={cn(
+              "inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium transition-colors",
+              sidePanel === "chat"
+                ? "bg-blue-600 text-white"
+                : "bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
+            )}
           >
-            💬 Chat
+            <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+            Chat
           </button>
         </div>
       </footer>
@@ -628,9 +701,9 @@ function MeetingRoomPage() {
           const action = confirmAction
           setConfirmAction(null)
           if (action.kind === "end") {
-            executeEndMeeting()
+            void executeEndMeeting()
           } else {
-            executeRemoveParticipant(action.identity)
+            void executeRemoveParticipant(action.identity)
           }
         }}
       />

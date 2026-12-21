@@ -94,7 +94,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def assemble_database_url(self) -> "Settings":
-        """Build postgres_dsn from components when POSTGRES_DSN is not explicitly provided."""
+        """Build postgres_dsn from components and normalize optional S3 strings."""
+        for attr in ("s3_endpoint", "s3_bucket", "s3_region", "s3_access_key", "s3_secret_key"):
+            val = getattr(self, attr)
+            if isinstance(val, str) and not val.strip():
+                setattr(self, attr, None)
         if not self.postgres_dsn:
             self.postgres_dsn = (
                 f"postgresql://{self.postgres_user}:{self.postgres_password}"

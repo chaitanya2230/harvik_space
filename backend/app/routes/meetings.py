@@ -304,6 +304,11 @@ def add_meeting_participant(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only the meeting host can add participants",
         )
+    if meeting.status in ("ended", "cancelled"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot modify participants of an ended or cancelled meeting",
+        )
     user = db.query(User).filter(User.id == target_user_id, User.is_active == True).first()  # noqa: E712
     if not user:
         raise HTTPException(
@@ -347,11 +352,20 @@ async def remove_meeting_participant(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot remove the meeting creator",
         )
+    if meeting.status in ("ended", "cancelled"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot remove participants from an ended or cancelled meeting",
+        )
     removed = meeting_service.remove_participant(db, meeting_id, user_id)
     if not removed:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Participant not found")
 
-    await remove_livekit_participant(meeting.room_name, str(user_id))
+    lk_removed = await remove_livekit_participant(meeting.room_name, str(user_id))
+    if not lk_removed:
+        return SimpleMessageResponse(
+            message="Participant removed from roster (LiveKit room was unavailable to disconnect active stream)"
+        )
     return SimpleMessageResponse(message="Participant removed from meeting")
 
 
@@ -371,6 +385,26 @@ async def mute_meeting_participant(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only the meeting host can mute participants",
+        )
+    if meeting.status in ("ended", "cancelled"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot mute participants in an ended or cancelled meeting",
+        )
+    is_participant = (
+        meeting.created_by == user_id
+        or db.query(MeetingParticipant)
+        .filter(
+            MeetingParticipant.meeting_id == meeting_id,
+            MeetingParticipant.user_id == user_id,
+        )
+        .first()
+        is not None
+    )
+    if not is_participant:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Participant not found in this meeting",
         )
     await mute_livekit_participant_audio(meeting.room_name, str(user_id), muted=payload.muted)
     return SimpleMessageResponse(message="Participant mute state updated")

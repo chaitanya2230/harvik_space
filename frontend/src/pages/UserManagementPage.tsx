@@ -1,9 +1,22 @@
-/** User Management page - admin only. */
-
 import React, { useEffect, useState } from "react"
 import { useSelector } from "react-redux"
+import { UserPlus, Users } from "lucide-react"
 
-import { Alert, Button, ConfirmDialog, Input, Label } from "@/components/ui"
+import {
+  Alert,
+  Button,
+  ConfirmDialog,
+  DataTable,
+  DataTableColumn,
+  EmptyState,
+  FormField,
+  Input,
+  LoadingState,
+  PageHeader,
+  SearchInput,
+  StatusBadge,
+  UserAvatar,
+} from "@/components/ui"
 import { apiClient, extractApiError, UserProfile } from "@/lib/api"
 import { RootState } from "@/redux/store"
 
@@ -13,6 +26,9 @@ function UserManagementPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
+  const [searchQuery, setSearchQuery] = useState("")
+  const [roleFilter, setRoleFilter] = useState<"all" | "ADMIN" | "EMPLOYEE">("all")
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "inactive">("all")
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null)
   const [newUser, setNewUser] = useState({
     full_name: "",
@@ -34,7 +50,7 @@ function UserManagementPage() {
   }
 
   useEffect(() => {
-    loadUsers()
+    void loadUsers()
   }, [])
 
   const handleDelete = (userId: number) => {
@@ -85,6 +101,10 @@ function UserManagementPage() {
     e.preventDefault()
     setError(null)
     setSuccess(null)
+    if (!newUser.full_name.trim()) {
+      setError("Full name cannot be empty.")
+      return
+    }
     try {
       const response = await apiClient.post<UserProfile>("/api/users", {
         full_name: newUser.full_name.trim(),
@@ -100,111 +120,158 @@ function UserManagementPage() {
     }
   }
 
+  const filteredUsers = users.filter((u) => {
+    if (roleFilter !== "all" && u.role !== roleFilter) return false
+    if (statusFilter === "active" && !u.is_active) return false
+    if (statusFilter === "inactive" && u.is_active) return false
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return true
+    return u.full_name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q)
+  })
+
+  const columns: DataTableColumn<UserProfile>[] = [
+    {
+      key: "name",
+      header: "Employee",
+      render: (u) => (
+        <div className="flex items-center gap-3">
+          <UserAvatar name={u.full_name} size="sm" />
+          <div className="min-w-0">
+            <p className="font-medium text-slate-900 truncate">{u.full_name}</p>
+            <p className="text-xs text-slate-500 truncate">{u.email}</p>
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: "role",
+      header: "Role",
+      render: (u) => (
+        <StatusBadge status={u.role} tone={u.role === "ADMIN" ? "info" : "neutral"} />
+      ),
+    },
+    {
+      key: "status",
+      header: "Status",
+      render: (u) => (
+        <StatusBadge
+          status={u.is_active ? "Active" : "Inactive"}
+          tone={u.is_active ? "success" : "danger"}
+          showDot
+        />
+      ),
+    },
+    {
+      key: "actions",
+      header: "Actions",
+      align: "right",
+      cellClassName: "whitespace-nowrap",
+      render: (u) => {
+        const isSelf = currentUser?.id === u.id
+        return (
+          <div className="inline-flex items-center justify-end gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={isSelf}
+              onClick={() =>
+                void handleRoleChange(u.id, u.role === "ADMIN" ? "EMPLOYEE" : "ADMIN")
+              }
+            >
+              {u.role === "ADMIN" ? "Demote" : "Promote"}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={isSelf && u.is_active}
+              onClick={() => void handleToggleActive(u.id, !u.is_active)}
+            >
+              {u.is_active ? "Deactivate" : "Activate"}
+            </Button>
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={isSelf}
+              onClick={() => handleDelete(u.id)}
+            >
+              Delete
+            </Button>
+          </div>
+        )
+      },
+    },
+  ]
+
   if (loading) {
-    return (
-      <div className="flex items-center justify-center py-16">
-        <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
-      </div>
-    )
+    return <LoadingState label="Loading employees..." />
   }
 
   return (
-    <div className="max-w-5xl mx-auto space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-gray-900">User Management</h1>
-        <p className="text-sm text-gray-600 mt-0.5">Provision employee accounts, manage roles, and control access</p>
-      </div>
+    <div className="max-w-6xl mx-auto space-y-6">
+      <PageHeader
+        title="User Management"
+        description="Provision employee accounts, assign roles, and enforce access control."
+      />
 
       {error && <Alert variant="destructive">{error}</Alert>}
       {success && <Alert variant="success">{success}</Alert>}
 
-      <div className="bg-white rounded-lg border border-gray-200 shadow-sm overflow-x-auto">
-        {users.length > 0 ? (
-          <table className="w-full text-left text-sm">
-            <thead className="bg-gray-50 border-b border-gray-200">
-              <tr>
-                <th className="px-4 py-3 font-medium text-gray-600">Name</th>
-                <th className="px-4 py-3 font-medium text-gray-600">Email</th>
-                <th className="px-4 py-3 font-medium text-gray-600">Role</th>
-                <th className="px-4 py-3 font-medium text-gray-600">Status</th>
-                <th className="px-4 py-3 font-medium text-gray-600 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {users.map((u) => {
-                const isSelf = currentUser?.id === u.id
-                return (
-                  <tr key={u.id} className="hover:bg-gray-50">
-                    <td className="px-4 py-3 font-medium text-gray-900">{u.full_name}</td>
-                    <td className="px-4 py-3 text-gray-600">{u.email}</td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-xs font-medium ${
-                          u.role === "ADMIN"
-                            ? "bg-blue-100 text-blue-700"
-                            : "bg-gray-100 text-gray-700"
-                        }`}
-                      >
-                        {u.role}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-xs font-medium ${
-                          u.is_active
-                            ? "bg-green-100 text-green-700"
-                            : "bg-red-100 text-red-700"
-                        }`}
-                      >
-                        {u.is_active ? "Active" : "Inactive"}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={isSelf}
-                        onClick={() =>
-                          handleRoleChange(u.id, u.role === "ADMIN" ? "EMPLOYEE" : "ADMIN")
-                        }
-                      >
-                        {u.role === "ADMIN" ? "Demote" : "Promote"}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={isSelf && u.is_active}
-                        onClick={() => handleToggleActive(u.id, !u.is_active)}
-                      >
-                        {u.is_active ? "Deactivate" : "Activate"}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="destructive"
-                        disabled={isSelf}
-                        onClick={() => handleDelete(u.id)}
-                      >
-                        Delete
-                      </Button>
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        ) : (
-          <p className="text-gray-500 text-center py-8">No users found.</p>
-        )}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Filter by role"
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.target.value as "all" | "ADMIN" | "EMPLOYEE")}
+            className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700"
+          >
+            <option value="all">All roles</option>
+            <option value="ADMIN">ADMIN</option>
+            <option value="EMPLOYEE">EMPLOYEE</option>
+          </select>
+          <select
+            aria-label="Filter by account status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as "all" | "active" | "inactive")}
+            className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700"
+          >
+            <option value="all">All statuses</option>
+            <option value="active">Active</option>
+            <option value="inactive">Inactive</option>
+          </select>
+        </div>
+
+        <SearchInput
+          value={searchQuery}
+          onChange={setSearchQuery}
+          placeholder="Search name or email..."
+          containerClassName="w-full sm:w-72"
+        />
       </div>
+
+      <DataTable
+        data={filteredUsers}
+        columns={columns}
+        getRowKey={(u) => u.id}
+        emptyState={
+          <EmptyState
+            icon={Users}
+            title="No users found"
+            description="Adjust search filters or create a new employee below."
+          />
+        }
+      />
 
       <form
         onSubmit={handleAddUser}
-        className="bg-white p-6 rounded-lg border border-gray-200 shadow-sm space-y-4"
+        className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs space-y-4"
       >
-        <h2 className="text-lg font-semibold text-gray-900">Add New Employee</h2>
+        <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
+          <UserPlus className="h-4 w-4 text-blue-600" aria-hidden="true" />
+          <h2 className="text-base font-semibold text-slate-900">Add New Employee</h2>
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div>
-            <Label htmlFor="add-user-name">Full Name</Label>
+          <FormField id="add-user-name" label="Full Name" required>
             <Input
               id="add-user-name"
               placeholder="Full name"
@@ -212,9 +279,8 @@ function UserManagementPage() {
               onChange={(e) => setNewUser({ ...newUser, full_name: e.target.value })}
               required
             />
-          </div>
-          <div>
-            <Label htmlFor="add-user-email">Email</Label>
+          </FormField>
+          <FormField id="add-user-email" label="Email" required>
             <Input
               id="add-user-email"
               placeholder="email@harvik.space"
@@ -223,9 +289,8 @@ function UserManagementPage() {
               onChange={(e) => setNewUser({ ...newUser, email: e.target.value })}
               required
             />
-          </div>
-          <div>
-            <Label htmlFor="add-user-password">Temporary Password</Label>
+          </FormField>
+          <FormField id="add-user-password" label="Temporary Password" required>
             <Input
               id="add-user-password"
               type="password"
@@ -235,20 +300,20 @@ function UserManagementPage() {
               onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
               required
             />
-          </div>
-          <div>
-            <Label htmlFor="add-user-role">Role</Label>
+          </FormField>
+          <FormField id="add-user-role" label="Role">
             <select
               id="add-user-role"
               value={newUser.role}
               onChange={(e) => setNewUser({ ...newUser, role: e.target.value })}
-              className="mt-1 w-full h-10 rounded-md border border-input bg-white px-3 text-sm"
+              className="w-full h-9 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900"
             >
               <option value="EMPLOYEE">EMPLOYEE</option>
               <option value="ADMIN">ADMIN</option>
             </select>
-          </div>
+          </FormField>
         </div>
+
         <div className="flex justify-end">
           <Button type="submit">Create User</Button>
         </div>
@@ -257,14 +322,14 @@ function UserManagementPage() {
       <ConfirmDialog
         open={confirmDeleteId !== null}
         title="Delete User"
-        description="Are you sure you want to permanently delete this user account?"
+        description="Are you sure you want to permanently delete this user account? Existing sessions will be terminated."
         confirmLabel="Delete User"
         onCancel={() => setConfirmDeleteId(null)}
         onConfirm={() => {
           if (confirmDeleteId === null) return
           const targetId = confirmDeleteId
           setConfirmDeleteId(null)
-          executeDelete(targetId)
+          void executeDelete(targetId)
         }}
       />
     </div>

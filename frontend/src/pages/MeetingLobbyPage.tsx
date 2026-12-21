@@ -1,12 +1,16 @@
-/** Meeting lobby page - pre-join camera/microphone selection and preview. */
-
-import React, { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useSelector } from "react-redux"
 import { useNavigate, useParams } from "react-router-dom"
+import { ArrowLeft, Mic, MicOff, Video, VideoOff } from "lucide-react"
 
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
+import {
+  Alert,
+  Button,
+  FormField,
+  Input,
+  LoadingState,
+  StatusBadge,
+} from "@/components/ui"
 import { apiClient, extractApiError, MeetingItem } from "@/lib/api"
 import { RootState } from "@/redux/store"
 
@@ -127,7 +131,7 @@ function MeetingLobbyPage() {
       }
     }
 
-    startPreview()
+    void startPreview()
 
     return () => {
       cancelled = true
@@ -137,7 +141,6 @@ function MeetingLobbyPage() {
 
   const handleJoin = async () => {
     if (!tokenData || !meeting) return
-    // Stop preview camera before handing device to LiveKit Room
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop())
       streamRef.current = null
@@ -165,22 +168,13 @@ function MeetingLobbyPage() {
   }
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center py-16">
-        <div className="text-center">
-          <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary" />
-          <p className="mt-2 text-sm text-gray-600">Preparing meeting lobby...</p>
-        </div>
-      </div>
-    )
+    return <LoadingState label="Preparing meeting lobby..." />
   }
 
   if (error) {
     return (
-      <div className="max-w-md mx-auto bg-white p-8 rounded-lg border border-gray-200 shadow-sm space-y-4">
-        <div role="alert" className="p-3 rounded bg-red-50 border border-red-200 text-red-800 text-sm">
-          {error}
-        </div>
+      <div className="max-w-md mx-auto bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+        <Alert variant="destructive">{error}</Alert>
         <Button onClick={() => navigate("/meetings")} className="w-full">
           Back to Meetings
         </Button>
@@ -192,109 +186,150 @@ function MeetingLobbyPage() {
   const audioDevices = devices.filter((d) => d.kind === "audioinput")
 
   return (
-    <div className="max-w-lg mx-auto bg-white p-6 md:p-8 rounded-xl shadow-sm border border-gray-200">
-      <div className="text-center mb-5">
-        <h1 className="text-2xl font-bold text-gray-900">{meeting?.title || "Join Meeting"}</h1>
-        <p className="text-xs text-gray-500 mt-1 font-mono">{tokenData?.room_name}</p>
+    <div className="max-w-4xl mx-auto">
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={() => navigate("/meetings")}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+          Back to Meetings
+        </button>
+        {tokenData?.is_host && <StatusBadge status="Host Session" tone="info" />}
       </div>
 
-      {mediaWarning && (
-        <div className="mb-4 p-3 rounded bg-amber-50 border border-amber-200 text-amber-800 text-xs">
-          {mediaWarning}
-        </div>
-      )}
-
-      <div className="mb-5 aspect-video bg-gray-900 rounded-lg flex items-center justify-center relative overflow-hidden">
-        <video
-          ref={videoRef}
-          autoPlay
-          playsInline
-          muted
-          className={`w-full h-full object-cover ${cameraEnabled ? "block" : "hidden"}`}
-        />
-        {!cameraEnabled && (
-          <div className="text-gray-300 text-sm">Camera is turned off</div>
-        )}
-      </div>
-
-      <div className="space-y-4">
-        <div>
-          <Label htmlFor="lobby-name">Display Name</Label>
-          <Input
-            id="lobby-name"
-            type="text"
-            value={participantName}
-            onChange={(e) => setParticipantName(e.target.value)}
-            placeholder="Your display name"
-            required
-          />
-        </div>
-
-        <div className="flex gap-3">
-          <Button
-            type="button"
-            variant={cameraEnabled ? "outline" : "secondary"}
-            onClick={() => setCameraEnabled((prev) => !prev)}
-            className="flex-1"
-          >
-            {cameraEnabled ? "📹 Camera On" : "📹 Camera Off"}
-          </Button>
-          <Button
-            type="button"
-            variant={microphoneEnabled ? "outline" : "secondary"}
-            onClick={() => setMicrophoneEnabled((prev) => !prev)}
-            className="flex-1"
-          >
-            {microphoneEnabled ? "🎤 Mic On" : "🎤 Mic Muted"}
-          </Button>
-        </div>
-
-        {videoDevices.length > 0 && (
-          <div>
-            <Label htmlFor="lobby-camera">Camera Device</Label>
-            <select
-              id="lobby-camera"
-              className="mt-1 w-full h-10 px-3 border border-input rounded-md text-sm bg-white"
-              value={selectedCameraId || ""}
-              onChange={(e) => setSelectedCameraId(e.target.value || undefined)}
-            >
-              <option value="">Default camera</option>
-              {videoDevices.map((d, idx) => (
-                <option key={d.deviceId || idx} value={d.deviceId}>
-                  {d.label || `Camera ${idx + 1}`}
-                </option>
-              ))}
-            </select>
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs grid grid-cols-1 lg:grid-cols-5 gap-6 items-start">
+        <div className="lg:col-span-3 space-y-3">
+          <div className="aspect-video bg-slate-950 rounded-xl flex items-center justify-center relative overflow-hidden border border-slate-800">
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              className={`w-full h-full object-cover ${cameraEnabled ? "block" : "hidden"}`}
+            />
+            {!cameraEnabled && (
+              <div className="flex flex-col items-center gap-2 text-slate-400 text-sm">
+                <VideoOff className="h-8 w-8 text-slate-500" aria-hidden="true" />
+                <span>Camera is turned off</span>
+              </div>
+            )}
+            <div className="absolute bottom-3 left-3 flex items-center gap-2">
+              <span className="rounded-md bg-slate-950/75 px-2.5 py-1 text-xs font-medium text-white backdrop-blur-sm">
+                {participantName || user?.full_name || "You"}
+              </span>
+            </div>
           </div>
-        )}
 
-        {audioDevices.length > 0 && (
-          <div>
-            <Label htmlFor="lobby-mic">Microphone Device</Label>
-            <select
-              id="lobby-mic"
-              className="mt-1 w-full h-10 px-3 border border-input rounded-md text-sm bg-white"
-              value={selectedMicId || ""}
-              onChange={(e) => setSelectedMicId(e.target.value || undefined)}
+          <div className="flex gap-3">
+            <Button
+              type="button"
+              variant={cameraEnabled ? "outline" : "secondary"}
+              onClick={() => setCameraEnabled((prev) => !prev)}
+              className="flex-1"
             >
-              <option value="">Default microphone</option>
-              {audioDevices.map((d, idx) => (
-                <option key={d.deviceId || idx} value={d.deviceId}>
-                  {d.label || `Microphone ${idx + 1}`}
-                </option>
-              ))}
-            </select>
+              {cameraEnabled ? (
+                <>
+                  <Video className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                  Camera On
+                </>
+              ) : (
+                <>
+                  <VideoOff className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                  Camera Off
+                </>
+              )}
+            </Button>
+            <Button
+              type="button"
+              variant={microphoneEnabled ? "outline" : "secondary"}
+              onClick={() => setMicrophoneEnabled((prev) => !prev)}
+              className="flex-1"
+            >
+              {microphoneEnabled ? (
+                <>
+                  <Mic className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                  Mic On
+                </>
+              ) : (
+                <>
+                  <MicOff className="h-4 w-4 text-rose-600" aria-hidden="true" />
+                  Mic Muted
+                </>
+              )}
+            </Button>
           </div>
-        )}
-      </div>
+        </div>
 
-      <div className="mt-6 flex gap-3">
-        <Button type="button" variant="outline" onClick={() => navigate("/meetings")} className="flex-1">
-          Back
-        </Button>
-        <Button type="button" onClick={handleJoin} className="flex-1">
-          Join Meeting
-        </Button>
+        <div className="lg:col-span-2 flex flex-col justify-between space-y-5">
+          <div>
+            <h1 className="text-xl font-semibold text-slate-900">
+              {meeting?.title || "Join Meeting"}
+            </h1>
+            <p className="text-xs text-slate-500 mt-1 font-mono">{tokenData?.room_name}</p>
+          </div>
+
+          {mediaWarning && <Alert variant="warning" className="text-xs">{mediaWarning}</Alert>}
+
+          <div className="space-y-4">
+            <FormField id="lobby-name" label="Display Name" required>
+              <Input
+                id="lobby-name"
+                type="text"
+                value={participantName}
+                onChange={(e) => setParticipantName(e.target.value)}
+                placeholder="Your display name"
+                required
+              />
+            </FormField>
+
+            {videoDevices.length > 0 && (
+              <FormField id="lobby-camera" label="Camera Device">
+                <select
+                  id="lobby-camera"
+                  className="w-full h-9 px-3 border border-slate-200 rounded-lg text-sm bg-white text-slate-900"
+                  value={selectedCameraId || ""}
+                  onChange={(e) => setSelectedCameraId(e.target.value || undefined)}
+                >
+                  <option value="">Default camera</option>
+                  {videoDevices.map((d, idx) => (
+                    <option key={d.deviceId || idx} value={d.deviceId}>
+                      {d.label || `Camera ${idx + 1}`}
+                    </option>
+                  ))}
+                </select>
+              </FormField>
+            )}
+
+            {audioDevices.length > 0 && (
+              <FormField id="lobby-mic" label="Microphone Device">
+                <select
+                  id="lobby-mic"
+                  className="w-full h-9 px-3 border border-slate-200 rounded-lg text-sm bg-white text-slate-900"
+                  value={selectedMicId || ""}
+                  onChange={(e) => setSelectedMicId(e.target.value || undefined)}
+                >
+                  <option value="">Default microphone</option>
+                  {audioDevices.map((d, idx) => (
+                    <option key={d.deviceId || idx} value={d.deviceId}>
+                      {d.label || `Microphone ${idx + 1}`}
+                    </option>
+                  ))}
+                </select>
+              </FormField>
+            )}
+          </div>
+
+          <div className="pt-2 flex gap-3">
+            <Button type="button" variant="outline" onClick={() => navigate("/meetings")} className="flex-1">
+              Back
+            </Button>
+            <Button type="button" onClick={handleJoin} className="flex-1">
+              Join Meeting
+            </Button>
+          </div>
+        </div>
       </div>
     </div>
   )

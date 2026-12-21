@@ -2,8 +2,25 @@
 
 from datetime import datetime
 from typing import Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+
+
+def _require_non_blank(value: str, field_name: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError(f"{field_name} cannot be blank")
+    return cleaned
+
+
+def _validate_iana_timezone(value: str) -> str:
+    cleaned = _require_non_blank(value, "timezone_name")
+    try:
+        ZoneInfo(cleaned)
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        raise ValueError(f"Invalid IANA timezone: {cleaned}")
+    return cleaned
 
 
 class UserBase(BaseModel):
@@ -13,6 +30,11 @@ class UserBase(BaseModel):
     email: EmailStr
     role: str = Field(default="EMPLOYEE", pattern="^(ADMIN|EMPLOYEE)$")
     is_active: bool = True
+
+    @field_validator("full_name")
+    @classmethod
+    def validate_full_name(cls, v: str) -> str:
+        return _require_non_blank(v, "full_name")
 
 
 class UserCreate(UserBase):
@@ -25,6 +47,11 @@ class UserUpdate(BaseModel):
     """Schema for updating user profile (employee-editable fields only)."""
 
     full_name: str = Field(..., min_length=1, max_length=100)
+
+    @field_validator("full_name")
+    @classmethod
+    def validate_full_name(cls, v: str) -> str:
+        return _require_non_blank(v, "full_name")
 
 
 class UserPasswordChange(BaseModel):
@@ -64,17 +91,17 @@ class UserDirectoryEntry(BaseModel):
     email: str
 
 
-class TokenResponse(BaseModel):
-    """Schema for token response."""
-
-    access_token: str
-    token_type: str = "bearer"
-
-
 class SimpleMessageResponse(BaseModel):
     """Schema for simple status message responses."""
 
     message: str
+
+
+class WsTicketResponse(BaseModel):
+    """Schema for short-lived single-use WebSocket ticket response."""
+
+    ticket: str
+    expires_in: int = 30
 
 
 # ============================================================================
@@ -90,6 +117,16 @@ class MeetingBase(BaseModel):
     scheduled_start: datetime | None = None
     scheduled_end: datetime | None = None
     timezone_name: str = Field(default="UTC", min_length=1, max_length=64)
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, v: str) -> str:
+        return _require_non_blank(v, "title")
+
+    @field_validator("timezone_name")
+    @classmethod
+    def validate_timezone_name(cls, v: str) -> str:
+        return _validate_iana_timezone(v)
 
     @model_validator(mode="after")
     def validate_schedule_window(self) -> "MeetingBase":
@@ -114,6 +151,20 @@ class MeetingUpdate(BaseModel):
     scheduled_end: datetime | None = None
     timezone_name: str | None = Field(default=None, min_length=1, max_length=64)
     status: str | None = Field(default=None, pattern="^(scheduled|active|ended|cancelled)$")
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return _require_non_blank(v, "title")
+
+    @field_validator("timezone_name")
+    @classmethod
+    def validate_timezone_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return _validate_iana_timezone(v)
 
     @model_validator(mode="after")
     def validate_schedule_window(self) -> "MeetingUpdate":
@@ -199,6 +250,13 @@ class ConversationBase(BaseModel):
     name: str | None = Field(default=None, max_length=200)
     is_group: bool = False
 
+    @field_validator("name")
+    @classmethod
+    def normalize_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return v.strip() or None
+
 
 class ConversationCreate(ConversationBase):
     """Schema for creating a conversation."""
@@ -241,6 +299,11 @@ class MessageBase(BaseModel):
     content: str = Field(..., min_length=1, max_length=4000)
     message_type: str = Field(default="text", pattern="^(text|system|file)$")
 
+    @field_validator("content")
+    @classmethod
+    def validate_content(cls, v: str) -> str:
+        return _require_non_blank(v, "content")
+
 
 class MessageCreate(MessageBase):
     """Schema for creating a message."""
@@ -252,6 +315,11 @@ class MessageUpdate(BaseModel):
     """Schema for editing a message."""
 
     content: str = Field(..., min_length=1, max_length=4000)
+
+    @field_validator("content")
+    @classmethod
+    def validate_content(cls, v: str) -> str:
+        return _require_non_blank(v, "content")
 
 
 class MessageResponse(MessageBase):
@@ -331,6 +399,11 @@ class NotificationBase(BaseModel):
     related_entity_type: str | None = Field(default=None, max_length=50)
     related_entity_id: int | None = None
 
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, v: str) -> str:
+        return _require_non_blank(v, "title")
+
 
 class NotificationCreate(NotificationBase):
     """Schema for creating a notification."""
@@ -355,12 +428,6 @@ class FileAttachmentBase(BaseModel):
 
     conversation_id: int | None = None
     meeting_id: int | None = None
-
-
-class FileAttachmentCreate(FileAttachmentBase):
-    """Schema for creating a file attachment."""
-
-    pass
 
 
 class FileAttachmentResponse(FileAttachmentBase):
